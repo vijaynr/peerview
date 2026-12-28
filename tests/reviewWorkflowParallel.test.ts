@@ -12,6 +12,11 @@ type RunWorkflowArgs<S = Record<string, unknown>> = {
 
 let startedAgents: string[] = [];
 let aggregateCallCount = 0;
+let criticPrompts: string[] = [];
+let revisionPrompts: string[] = [];
+let aggregatePrompt = "";
+let aggregateOutput = "";
+let criticResponse: string;
 let agentDeferreds = new Map<
   string,
   { resolve: (value: string) => void; reject: (error: Error) => void; promise: Promise<string> }
@@ -54,8 +59,11 @@ mock.module("@pv/core", () =>
         return "STANDARD REVIEW\n{mr_changes}";
       }
       if (name === "review-aggregate.txt") {
-        return "AGGREGATE\n{context_label}\n{agent_outputs}\n{failed_agents}";
+        return Bun.file(
+          new URL("../resources/prompts/review-aggregate.txt", import.meta.url)
+        ).text();
       }
+      if (name === "review-critic.txt") return "CRITIC";
       throw new Error(`unexpected prompt: ${name}`);
     },
     loadReviewAgentPrompt: async (name: string) => `AGENT:${name}\n{mr_changes}`,
@@ -69,22 +77,31 @@ mock.module("@pv/core", () =>
     loadSvnRepositoryGuidelines: async () => undefined,
     createRuntimeGitLabClient: () => ({
       getMergeRequest: async () => ({}),
-      getMergeRequestChanges: async () => [],
+      getMergeRequestDiffWithCoverage: async () => ({ changes: [], truncated: false }),
       getMergeRequestCommits: async () => [],
       findOpenMergeRequestBySourceBranch: async () => ({ iid: 1 }),
       getMergeRequestInlineComments: async () => [],
     }),
     createRuntimeLlmClient: () => ({
       generate: async (prompt: string) => {
+        if (prompt.startsWith("CRITIC")) {
+          criticPrompts.push(prompt);
+          return criticResponse;
+        }
+        if (prompt.includes("Initial review and advisory critic feedback (JSON):")) {
+          revisionPrompts.push(prompt);
+          return "[Medium] a.ts:4 — revised security finding";
+        }
         if (prompt.startsWith("AGENT:")) {
           const firstLine = prompt.split("\n", 1)[0];
           const agentName = firstLine.slice("AGENT:".length);
           startedAgents.push(agentName);
           return getDeferred(agentName).promise;
         }
-        if (prompt.startsWith("AGGREGATE")) {
+        if (prompt.startsWith("You are the aggregation reviewer.")) {
           aggregateCallCount += 1;
-          return "aggregated review";
+          aggregatePrompt = prompt;
+          return aggregateOutput;
         }
         return "single review";
       },
@@ -131,10 +148,21 @@ describe("parallel review workflow", () => {
   beforeEach(() => {
     startedAgents = [];
     aggregateCallCount = 0;
+    criticPrompts = [];
+    revisionPrompts = [];
+    aggregatePrompt = "";
+    aggregateOutput = "aggregated review";
+    criticResponse = '{"revisions":[]}';
     agentDeferreds = new Map();
   });
 
-  it("starts all selected review agents before aggregation", async () => {
+  it("critiques both drafts, revises only the targeted agent, and aggregates the revisions", async () => {
+    criticResponse = JSON.stringify({
+      revisions: [
+        { review_id: 1, feedback: "Cite the changed line that supports the finding." },
+        { review_id: 7, feedback: "Unknown review ID; ignore this." },
+      ],
+    });
     const reviewPromise = runReviewWorkflow({
       repoPath: ".",
       repoRoot: ".",
@@ -151,21 +179,45 @@ describe("parallel review workflow", () => {
 
     expect(startedAgents.sort()).toEqual(["clean-code", "security"]);
     expect(aggregateCallCount).toBe(0);
+    expect(criticPrompts).toHaveLength(0);
 
     getDeferred("security").resolve("security finding");
-    getDeferred("clean-code").resolve("clean code finding");
+    getDeferred("clean-code").resolve("[High] a.ts:4 — same issue, no broader impact shown");
 
     const result = await reviewPromise;
     expect(aggregateCallCount).toBe(1);
+    expect(criticPrompts).toHaveLength(1);
+    expect(criticPrompts[0]).toContain("diff --git a/a.ts b/a.ts");
+    expect(criticPrompts[0]).toContain(
+      '"review_id":1,"name":"security","output":"security finding"'
+    );
+    expect(criticPrompts[0]).toContain(
+      '"review_id":2,"name":"clean-code","output":"[High] a.ts:4 — same issue'
+    );
+    expect(revisionPrompts).toHaveLength(1);
+    expect(revisionPrompts[0]).toStartWith("AGENT:security");
+    expect(revisionPrompts[0]).toContain("Cite the changed line");
+    expect(aggregatePrompt).toContain("## security\n[Medium] a.ts:4 — revised security finding");
+    expect(aggregatePrompt).toContain("## clean-code\n[High] a.ts:4 — same issue");
+    expect(aggregatePrompt).toContain("Do not automatically choose the highest severity.");
+    expect(aggregatePrompt).toContain(
+      "Known review coverage:\nNo missing review coverage was reported."
+    );
+    expect(aggregatePrompt).not.toContain("Cite the changed line");
     expect(result).toMatchObject({
       output: "aggregated review",
       aggregated: true,
       selectedAgents: ["security", "clean-code"],
     });
-    expect(result.agentResults).toHaveLength(2);
+    expect(result.agentResults).toEqual([
+      { name: "security", output: "[Medium] a.ts:4 — revised security finding" },
+      { name: "clean-code", output: "[High] a.ts:4 — same issue, no broader impact shown" },
+    ]);
   });
 
-  it("aggregates successful agents when one agent fails", async () => {
+  it("aggregates the successful draft when an agent fails and the critic response is malformed", async () => {
+    criticResponse = "not JSON";
+    aggregateOutput = "aggregated review\n\n# Review Status\n\nLooks good for me!";
     const reviewPromise = runReviewWorkflow({
       repoPath: ".",
       repoRoot: ".",
@@ -184,7 +236,15 @@ describe("parallel review workflow", () => {
     getDeferred("clean-code").reject(new Error("agent boom"));
 
     const result = await reviewPromise;
-    expect(result.output).toBe("aggregated review");
+    expect(criticPrompts).toHaveLength(1);
+    expect(criticPrompts[0]).not.toContain('"name":"clean-code"');
+    expect(revisionPrompts).toHaveLength(0);
+    expect(aggregatePrompt).toContain(
+      "Known review coverage:\nRequested agents that did not complete: clean-code."
+    );
+    expect(result.output).toContain("aggregated review");
+    expect(result.output).toEndWith("# Review Status\n\nIncomplete review");
+    expect(result.output).not.toContain("Looks good for me!");
     expect(result.agentResults).toEqual([
       { name: "security", output: "security finding" },
       { name: "clean-code", output: "", failed: true, error: "agent boom" },

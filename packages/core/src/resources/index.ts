@@ -19,6 +19,7 @@ import testQualityReviewAgentPrompt from "../../../../resources/prompts/review-a
 import reviewAggregatePrompt from "../../../../resources/prompts/review-aggregate.txt" with {
   type: "text",
 };
+import reviewCriticPrompt from "../../../../resources/prompts/review-critic.txt" with { type: "text" };
 import summarizePrompt from "../../../../resources/prompts/summarize.txt" with { type: "text" };
 
 // Unified Spec Templates
@@ -39,6 +40,7 @@ export const bundledPrompts = {
   "mr.txt": mrPrompt,
   "review.txt": reviewPrompt,
   "review-aggregate.txt": reviewAggregatePrompt,
+  "review-critic.txt": reviewCriticPrompt,
   "review-agents/clean-code.txt": cleanCodeReviewAgentPrompt,
   "review-agents/general.txt": generalReviewAgentPrompt,
   "review-agents/performance.txt": performanceReviewAgentPrompt,

@@ -5,6 +5,7 @@ export { createGitHubClient, GitHubClient } from "./clients/githubClient.js";
 export { createGitLabClient, GitLabClient } from "./clients/gitlabClient.js";
 export type { LlmClient } from "./clients/llmClient.js";
 export { createLlmClient } from "./clients/llmClient.js";
+export { generateTextWithLlmUsage } from "./utils/llm.js";
 export type { ReviewBoardClient } from "./clients/reviewBoardClient.js";
 export { createReviewBoardClient } from "./clients/reviewBoardClient.js";
 export type { SvnClient } from "./clients/svnClient.js";

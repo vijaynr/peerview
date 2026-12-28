@@ -7,6 +7,8 @@ export type ReviewJob = {
   provider: "gitlab" | "github" | "reviewboard";
   projectId: number | string;
   mrIid: number;
+  deliveryId?: string;
+  revision?: string;
   status: ReviewJobStatus;
   queuedAt: Date;
   startedAt?: Date;

@@ -264,11 +264,34 @@ export class GitLabClient {
    * Returns the file-level diff changes for a merge request.
    */
   async getMergeRequestDiff(projectPath: string, mrIid: number): Promise<GitLabMrChange[]> {
+    return (await this.getMergeRequestDiffWithCoverage(projectPath, mrIid)).changes;
+  }
+
+  async getMergeRequestDiffWithCoverage(
+    projectPath: string,
+    mrIid: number
+  ): Promise<{ changes: GitLabMrChange[]; truncated: boolean }> {
     const ep = encodeProject(projectPath);
-    const response = await this.http.get<GitLabMrChangesResponse>(
-      `/api/v4/projects/${ep}/merge_requests/${mrIid}/changes`
-    );
-    return response.changes ?? [];
+    const endpoint = `/api/v4/projects/${ep}/merge_requests/${mrIid}/changes`;
+    const response = await this.http.get<GitLabMrChangesResponse>(endpoint);
+    const storedChanges = response.changes ?? [];
+    if (response.overflow !== true) return { changes: storedChanges, truncated: false };
+
+    try {
+      const raw = await this.http.get<GitLabMrChangesResponse>(
+        `${endpoint}?access_raw_diffs=true`,
+        {
+          silent: true,
+        }
+      );
+      if (Array.isArray(raw?.changes) && raw.changes.length >= storedChanges.length) {
+        return { changes: raw.changes, truncated: raw.overflow === true };
+      }
+    } catch {
+      // Raw retrieval is optional; the stored changes are still usable.
+    }
+
+    return { changes: storedChanges, truncated: true };
   }
 
   /**
@@ -471,7 +494,8 @@ export class GitLabClient {
     filePath: string,
     line: number,
     endLine?: number,
-    positionType: "new" | "old" = "new"
+    positionType: "new" | "old" = "new",
+    source?: { expectedRevision?: string }
   ): Promise<string> {
     const ep = encodeProject(projectPath);
     const mr = await this.getMergeRequest(projectPath, mrIid);
@@ -479,6 +503,10 @@ export class GitLabClient {
 
     if (!diffRefs?.base_sha || !diffRefs.start_sha || !diffRefs.head_sha) {
       throw new Error("Merge request diff refs are missing; cannot create inline comment.");
+    }
+
+    if (source?.expectedRevision && diffRefs.head_sha !== source.expectedRevision) {
+      throw new Error("Merge request revision changed. Run the review again before posting inline comments.");
     }
 
     const position: Record<string, unknown> = {
@@ -625,9 +653,12 @@ export class GitLabClient {
     body: string,
     filePath: string,
     line: number,
-    positionType: "new" | "old" = "new"
+    positionType: "new" | "old" = "new",
+    expectedRevision?: string
   ): Promise<string> {
-    return this.addInlineComment(projectPath, mrIid, body, filePath, line, undefined, positionType);
+    return this.addInlineComment(projectPath, mrIid, body, filePath, line, undefined, positionType, {
+      expectedRevision,
+    });
   }
 }
 

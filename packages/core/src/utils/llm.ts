@@ -8,10 +8,23 @@ import { logger } from "./logger.js";
  *
  * @param config - LLM connection and model configuration.
  * @param prompt - The full prompt string to send as a user message.
+ * @param systemInstructions - Optional instructions kept separate from the user message.
  * @returns The trimmed text response from the model.
  * @throws If the model returns an empty response or the API call fails.
  */
-export async function generateTextWithLlm(config: LlmConfig, prompt: string): Promise<string> {
+export async function generateTextWithLlm(
+  config: LlmConfig,
+  prompt: string,
+  systemInstructions?: string
+): Promise<string> {
+  return (await generateTextWithLlmUsage(config, prompt, systemInstructions)).text;
+}
+
+export async function generateTextWithLlmUsage(
+  config: LlmConfig,
+  prompt: string,
+  systemInstructions?: string
+): Promise<{ text: string; usage?: { inputTokens: number; outputTokens: number } }> {
   logger.debug("llm", `generate, model=${config.model}, prompt_len=${prompt.length}`);
 
   try {
@@ -22,7 +35,12 @@ export async function generateTextWithLlm(config: LlmConfig, prompt: string): Pr
 
     const response = await client.chat.completions.create({
       model: config.model,
-      messages: [{ role: "user", content: prompt }],
+      messages: systemInstructions
+        ? [
+            { role: "system", content: systemInstructions },
+            { role: "user", content: prompt },
+          ]
+        : [{ role: "user", content: prompt }],
       temperature: 0.7,
     });
 
@@ -32,7 +50,13 @@ export async function generateTextWithLlm(config: LlmConfig, prompt: string): Pr
     if (!output) {
       throw new Error("LLM returned empty response.");
     }
-    return output;
+    return {
+      text: output,
+      usage: response.usage && {
+        inputTokens: response.usage.prompt_tokens,
+        outputTokens: response.usage.completion_tokens,
+      },
+    };
   } catch (err) {
     logger.error("llm", "generation failed", err instanceof Error ? err : new Error(String(err)));
     throw err;

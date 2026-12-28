@@ -428,9 +428,13 @@ export class GitHubClient {
     filePath: string,
     line: number,
     endLine?: number,
-    side: "LEFT" | "RIGHT" = "RIGHT"
+    side: "LEFT" | "RIGHT" = "RIGHT",
+    expectedRevision?: string
   ): Promise<string> {
     const pr = await this.getPullRequest(repoPath, prNumber);
+    if (expectedRevision && pr.head.sha !== expectedRevision) {
+      throw new Error("Pull request revision changed. Run the review again before posting inline comments.");
+    }
 
     const payload: Record<string, unknown> = {
       body,

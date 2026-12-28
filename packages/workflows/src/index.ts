@@ -3,6 +3,7 @@ export * from "./createReviewWorkflow.js";
 export * from "./diffUtils.js";
 export * from "./reviewBoardWorkflow.js";
 export * from "./reviewChatWorkflow.js";
+export * from "./reviewCritic.js";
 export * from "./reviewSession.js";
 export * from "./reviewSummarizeWorkflow.js";
 export * from "./reviewWorkflow.js";

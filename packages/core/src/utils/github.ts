@@ -122,9 +122,19 @@ export function addGitHubInlinePullRequestComment(
   body: string,
   filePath: string,
   line: number,
-  side: "LEFT" | "RIGHT"
+  side: "LEFT" | "RIGHT",
+  expectedRevision?: string
 ): Promise<string> {
-  return client(token).addInlineComment(repoPath, prNumber, body, filePath, line, undefined, side);
+  return client(token).addInlineComment(
+    repoPath,
+    prNumber,
+    body,
+    filePath,
+    line,
+    undefined,
+    side,
+    expectedRevision
+  );
 }
 
 export function replyToGitHubReviewComment(

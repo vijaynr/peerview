@@ -59,6 +59,7 @@ export type GitHubPrDetails = {
     sha: string;
     ref: string;
     label: string;
+    repo?: { full_name?: string };
   };
   user?: {
     login: string;
@@ -71,6 +72,7 @@ export type GitHubPrDetails = {
   updated_at?: string;
   merged_at?: string;
   merged?: boolean;
+  changed_files?: number;
 };
 
 // ---------------------------------------------------------------------------

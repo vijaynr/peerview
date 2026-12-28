@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, mock } from "bun:test";
 import { createHmac } from "node:crypto";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
+import type { ReviewWorkflowInput } from "@pv/core";
 import { startServer } from "../packages/server/src/server.js";
 import { makeCoreMock, makeWorkflowsMock } from "./mocks.ts";
 
@@ -24,7 +25,7 @@ const runtime = {
   webhookJobTimeoutMs: 600000,
   defaultReviewAgents: ["general", "security"],
 };
-const runReviewWorkflowMock = mock(async () => ({
+const runReviewWorkflowMock = mock(async (_input: ReviewWorkflowInput) => ({
   output: "Mocked GitLab review result",
   contextLabel: "Mocked MR",
   inlineComments: [],
@@ -129,9 +130,15 @@ mock.module("@pv/core", () =>
     getCurrentBranch: async () => "feature/demo",
     getOriginRemoteUrl: async () => "https://gitlab.example.com/group/project.git",
     remoteToProjectPath: () => "group/project",
+    createRuntimeGitLabClient: () => ({
+      getMergeRequest: async () => ({ diff_refs: { head_sha: "gitlab-head" } }),
+    }),
+    createRuntimeGitHubClient: () => ({
+      getPullRequest: async () => ({ head: { sha: "github-head" } }),
+    }),
     createRuntimeReviewBoardClient: () => ({
       getReviewRequest: async () => ({}),
-      getLatestDiffSet: async () => null,
+      getLatestDiffSet: async () => ({ revision: 1 }),
       getFileDiffs: async () => [],
       getRawDiff: async () => "",
     }),
@@ -279,23 +286,31 @@ describe("Webhook Server", () => {
       pull_request: {
         number: 12,
         state: "open",
+        head: { sha: "github-head" },
       },
       repository: {
         full_name: "octo/demo",
       },
     });
 
-    const response = await fetch(`http://localhost:${port}/webhook/github`, {
+    const sendDelivery = () => fetch(`http://localhost:${port}/webhook/github`, {
       method: "POST",
-      headers: buildGitHubHeaders(body),
+      headers: buildGitHubHeaders(body, { "X-GitHub-Delivery": "delivery-12" }),
       body,
     });
 
+    const response = await sendDelivery();
     expect(response.status).toBe(202);
-    expect(await response.json()).toMatchObject({
+    const job = await response.json();
+    expect(job).toMatchObject({
       status: "accepted",
       message: "Review queued for processing",
     });
+    const duplicate = await sendDelivery();
+    expect(duplicate.status).toBe(202);
+    expect(await duplicate.json()).toMatchObject({ jobId: job.jobId });
+    expect(runReviewWorkflowMock).toHaveBeenCalledTimes(1);
+    expect(runReviewWorkflowMock.mock.calls[0]?.[0]).toMatchObject({ expectedRevision: "github-head" });
   });
 
   it("should reject GitHub events with an invalid signature", async () => {

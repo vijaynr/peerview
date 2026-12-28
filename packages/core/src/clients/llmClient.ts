@@ -2,11 +2,12 @@ import type { LlmConfig } from "../types/llm.js";
 import { generateTextWithLlm } from "../utils/llm.js";
 
 export interface LlmClient {
-  generate(prompt: string): Promise<string>;
+  generate(prompt: string, systemInstructions?: string): Promise<string>;
 }
 
 export function createLlmClient(config: LlmConfig): LlmClient {
   return {
-    generate: async (prompt: string) => generateTextWithLlm(config, prompt),
+    generate: (prompt, systemInstructions) =>
+      generateTextWithLlm(config, prompt, systemInstructions),
   };
 }

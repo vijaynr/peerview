@@ -20,8 +20,6 @@ import {
   loadGitHubRepositoryGuidelines,
   loadGitLabRepositoryGuidelines,
   loadLocalRepositoryGuidelines,
-  loadPrompt,
-  loadReviewAgentPrompt,
   loadSvnRepositoryGuidelines,
   loadWorkflowRuntime,
   normalizeReviewAgentNames,
@@ -30,6 +28,13 @@ import {
   runWorkflow,
   type WorkflowRuntime,
 } from "@pv/core";
+import {
+  fillAggregateTemplate,
+  type ReviewPromptContext,
+  runParallelAgentReviews,
+  runStandardReview,
+} from "./reviewAgents.js";
+import { loadReviewCriticPrompt, runCritiquedReview } from "./reviewCritic.js";
 import {
   buildChatPrompt,
   buildInlineReviewPrompt,
@@ -55,6 +60,7 @@ type RemoteMrContext = {
   mrIid: number;
   mr: Awaited<ReturnType<GitLabClient["getMergeRequest"]>>;
   changes: Awaited<ReturnType<GitLabClient["getMergeRequestChanges"]>>;
+  truncated: boolean;
   commits: Awaited<ReturnType<GitLabClient["getMergeRequestCommits"]>>;
   guidelines?: string;
 };
@@ -67,16 +73,6 @@ type RemotePrContext = {
   commits: Awaited<ReturnType<GitHubClient["getPullRequestCommits"]>>;
   guidelines?: string;
 };
-
-type ReviewPromptContext = {
-  mrContent: string;
-  mrChanges: string;
-  mrCommits: string;
-  guidelines?: string;
-  contextLabel: string;
-};
-
-type AgentExecutionResult = NonNullable<ReviewWorkflowResult["agentResults"]>[number];
 
 type ReviewGraphState = {
   input: ReviewWorkflowInput;
@@ -91,10 +87,6 @@ type ReviewGraphState = {
 
 const WORKFLOW_NAME = "review";
 type ReviewWorkflowResponseInput = ReviewWorkflowResponse | undefined;
-
-async function runLlmPrompt(prompt: string, llm: LlmClient): Promise<string> {
-  return llm.generate(prompt);
-}
 
 function reportFeedbackRegeneration(input: Pick<ReviewWorkflowInput, "status">): void {
   input.status?.info("Regenerating review with your feedback...");
@@ -141,6 +133,7 @@ function buildReviewResult(args: {
   aggregated: boolean;
   inlineComments?: ReviewWorkflowResult["inlineComments"];
   overallSummary?: string;
+  reviewedRevision?: string;
   agentResults?: ReviewWorkflowResult["agentResults"];
   mrIid?: number;
   prNumber?: number;
@@ -158,6 +151,7 @@ function buildReviewResult(args: {
     aggregated: args.aggregated,
     inlineComments: args.inlineComments ?? [],
     overallSummary: args.overallSummary,
+    reviewedRevision: args.reviewedRevision,
     agentResults: args.agentResults,
     mrIid: args.mrIid,
     prNumber: args.prNumber,
@@ -171,159 +165,45 @@ function buildReviewResult(args: {
 }
 
 function createPromptContextFromRemoteContext(remoteContext: RemoteMrContext): ReviewPromptContext {
+  const files = gitLabInlineFiles(remoteContext.changes);
+  const coverageWarning = describeIncompletePatches(
+    files,
+    gitLabFileCount(remoteContext.mr),
+    remoteContext.truncated
+  );
   return {
     mrContent: JSON.stringify(remoteContext.mr, null, 2),
-    mrChanges: JSON.stringify(remoteContext.changes, null, 2),
+    mrChanges: describeReviewChanges(remoteContext.changes, coverageWarning),
     mrCommits: JSON.stringify(remoteContext.commits, null, 2),
     guidelines: remoteContext.guidelines,
     contextLabel: `MR !${remoteContext.mrIid} (${remoteContext.projectPath})`,
+    coverageWarning,
   };
 }
 
-function createPromptContextFromRemotePrContext(remoteContext: RemotePrContext): ReviewPromptContext {
+function createPromptContextFromRemotePrContext(
+  remoteContext: RemotePrContext
+): ReviewPromptContext {
+  const files = gitHubInlineFiles(remoteContext.files);
+  const coverageWarning = describeIncompletePatches(files, remoteContext.pr.changed_files);
   return {
     mrContent: JSON.stringify(remoteContext.pr, null, 2),
-    mrChanges: JSON.stringify(remoteContext.files, null, 2),
+    mrChanges: describeReviewChanges(remoteContext.files, coverageWarning),
     mrCommits: JSON.stringify(remoteContext.commits, null, 2),
     guidelines: remoteContext.guidelines,
     contextLabel: `PR #${remoteContext.prNumber} (${remoteContext.repoPath})`,
+    coverageWarning,
   };
 }
 
-function _mapGitHubFilesToDiffChanges(
-  files: RemotePrContext["files"]
-): Array<{ old_path?: string; new_path?: string; diff?: string }> {
-  return files.map((file) => ({
-    old_path: file.previous_filename ?? file.filename,
-    new_path: file.filename,
-    diff: file.patch ?? "",
-  }));
-}
-
-function prependFeedback(prompt: string, feedback?: string): string {
-  return feedback?.trim()
-    ? `Human feedback for this re-run:\n${feedback.trim()}\n\n${prompt}`
-    : prompt;
-}
-
-async function runReviewAgent(args: {
-  agentName: string;
-  promptContext: ReviewPromptContext;
-  repoRoot: string;
-  llm: LlmClient;
-  userFeedback?: string;
-}): Promise<AgentExecutionResult> {
-  const template = await loadReviewAgentPrompt(args.agentName, args.repoRoot);
-  const prompt = prependFeedback(
-    injectMergeRequestContextIntoTemplate(template, {
-      mrContent: args.promptContext.mrContent,
-      mrChanges: args.promptContext.mrChanges,
-      mrCommits: args.promptContext.mrCommits,
-      guidelines: args.promptContext.guidelines,
-    }),
-    args.userFeedback
-  );
-
-  return {
-    name: args.agentName,
-    output: (await runLlmPrompt(prompt, args.llm)).trim(),
-  };
-}
-
-function fillAggregateTemplate(
-  template: string,
-  args: {
-    contextLabel: string;
-    successfulAgentOutputs: string;
-    failedAgents: string;
-  }
-): string {
-  return template
-    .replaceAll("{context_label}", args.contextLabel)
-    .replaceAll("{agent_outputs}", args.successfulAgentOutputs)
-    .replaceAll("{failed_agents}", args.failedAgents);
-}
-
-async function aggregateAgentOutputs(args: {
-  llm: LlmClient;
-  repoRoot: string;
-  contextLabel: string;
-  successfulAgents: AgentExecutionResult[];
-  failedAgents: AgentExecutionResult[];
-}): Promise<string> {
-  const template = await loadPrompt("review-aggregate.txt", args.repoRoot);
-  const prompt = fillAggregateTemplate(template, {
-    contextLabel: args.contextLabel,
-    successfulAgentOutputs: args.successfulAgents
-      .map((result) => `## ${result.name}\n${result.output}`)
-      .join("\n\n"),
-    failedAgents:
-      args.failedAgents.length > 0
-        ? args.failedAgents
-            .map((result) => `- ${result.name}: ${result.error ?? "Unknown error"}`)
-            .join("\n")
-        : "- None",
-  });
-
-  return (await runLlmPrompt(prompt, args.llm)).trim();
-}
-
-async function runParallelAgentReviews(args: {
-  selectedAgents: string[];
-  promptContext: ReviewPromptContext;
-  repoRoot: string;
-  llm: LlmClient;
-  userFeedback?: string;
-}): Promise<{ output: string; agentResults: AgentExecutionResult[]; aggregated: boolean }> {
-  const settled = await Promise.allSettled(
-    args.selectedAgents.map((agentName) =>
-      runReviewAgent({
-        agentName,
-        promptContext: args.promptContext,
-        repoRoot: args.repoRoot,
-        llm: args.llm,
-        userFeedback: args.userFeedback,
-      })
-    )
-  );
-
-  const agentResults: AgentExecutionResult[] = settled.map((result, index) =>
-    result.status === "fulfilled"
-      ? result.value
-      : {
-          name: args.selectedAgents[index],
-          output: "",
-          failed: true,
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-        }
-  );
-
-  const successfulAgents = agentResults.filter((result) => !result.failed);
-  const failedAgents = agentResults.filter((result) => result.failed);
-
-  if (successfulAgents.length === 0) {
-    throw new Error("All review agents failed. No aggregated review could be generated.");
-  }
-
-  if (successfulAgents.length === 1 && args.selectedAgents.length === 1) {
-    return {
-      output: successfulAgents[0].output,
-      agentResults,
-      aggregated: false,
-    };
-  }
-
-  return {
-    output: await aggregateAgentOutputs({
-      llm: args.llm,
-      repoRoot: args.repoRoot,
-      contextLabel: args.promptContext.contextLabel,
-      successfulAgents,
-      failedAgents,
-    }),
-    agentResults,
-    aggregated: true,
-  };
+function describeReviewChanges(changes: unknown, coverageWarning?: string): string {
+  const patches = JSON.stringify(changes, null, 2);
+  if (!coverageWarning) return patches;
+  return [
+    coverageWarning,
+    "Limit conclusions to the available patches. Do not report an unreviewed file as clean or give an overall merge-ready status.",
+    patches,
+  ].join("\n\n");
 }
 
 async function resolveRemoteMrContext(
@@ -352,28 +232,33 @@ async function resolveRemoteMrContext(
 
   const phaseReporter = createWorkflowPhaseReporter(WORKFLOW_NAME, input.events);
   phaseReporter.started("load_mr_context", "Loading merge request context...");
-  const [mr, changes, commits] = await Promise.all([
-    gitlab.getMergeRequest(projectPath, mrIid),
-    gitlab.getMergeRequestChanges(projectPath, mrIid),
+  const mr = await gitlab.getMergeRequest(projectPath, mrIid);
+  if (input.expectedRevision && mr.diff_refs?.head_sha !== input.expectedRevision) {
+    throw new Error("Merge request revision changed before review.");
+  }
+  const [{ changes, truncated }, commits] = await Promise.all([
+    gitlab.getMergeRequestDiffWithCoverage(projectPath, mrIid),
     gitlab.getMergeRequestCommits(projectPath, mrIid),
   ]);
 
   let guidelines: string | undefined;
   try {
-    const ref = mr.diff_refs?.head_sha || "HEAD";
+    const ref = mr.diff_refs?.start_sha || mr.target_branch;
     guidelines =
-      (await loadGitLabRepositoryGuidelines({
-        gitlab,
-        projectPath,
-        ref,
-      })) ?? (await loadSvnRepositoryGuidelines(createRuntimeSvnClient(runtime)));
+      (ref
+        ? await loadGitLabRepositoryGuidelines({
+            gitlab,
+            projectPath: mr.target_project_id ? String(mr.target_project_id) : projectPath,
+            ref,
+          })
+        : undefined) ?? (await loadSvnRepositoryGuidelines(createRuntimeSvnClient(runtime)));
   } catch {
     // Ignore errors fetching guidelines
   }
 
   phaseReporter.completed("load_mr_context", "Loaded merge request context.");
 
-  return { projectPath, mrIid, mr, changes, commits, guidelines };
+  return { projectPath, mrIid, mr, changes, truncated, commits, guidelines };
 }
 
 async function resolveRemotePrContext(
@@ -395,26 +280,33 @@ async function resolveRemotePrContext(
     }
     prNumber = found.number;
   } else {
-    throw new Error("Interactive mode requires a selected pull request number from the command layer.");
+    throw new Error(
+      "Interactive mode requires a selected pull request number from the command layer."
+    );
   }
 
   const phaseReporter = createWorkflowPhaseReporter(WORKFLOW_NAME, input.events);
   phaseReporter.started("load_mr_context", "Loading pull request context...");
-  const [pr, files, commits] = await Promise.all([
-    github.getPullRequest(repoPath, prNumber),
+  const pr = await github.getPullRequest(repoPath, prNumber);
+  if (input.expectedRevision && pr.head?.sha !== input.expectedRevision) {
+    throw new Error("Pull request revision changed before review.");
+  }
+  const [files, commits] = await Promise.all([
     github.getPullRequestFiles(repoPath, prNumber),
     github.getPullRequestCommits(repoPath, prNumber),
   ]);
 
   let guidelines: string | undefined;
   try {
-    const ref = pr.head.sha || "HEAD";
+    const ref = pr.base?.sha || pr.base?.ref;
     guidelines =
-      (await loadGitHubRepositoryGuidelines({
-        github,
-        repoPath,
-        ref,
-      })) ?? (await loadSvnRepositoryGuidelines(createRuntimeSvnClient(runtime)));
+      (ref
+        ? await loadGitHubRepositoryGuidelines({
+            github,
+            repoPath: pr.base.repo?.full_name ?? repoPath,
+            ref,
+          })
+        : undefined) ?? (await loadSvnRepositoryGuidelines(createRuntimeSvnClient(runtime)));
   } catch {
     // Ignore errors fetching guidelines
   }
@@ -424,6 +316,205 @@ async function resolveRemotePrContext(
   return { repoPath, prNumber, pr, files, commits, guidelines };
 }
 
+type InlineFile = { filePath: string; diffText?: string };
+
+function gitLabInlineFiles(changes: RemoteMrContext["changes"]): InlineFile[] {
+  return changes.map((change) => ({
+    filePath: change.new_path || change.old_path || "(unknown file)",
+    diffText: change.collapsed || change.too_large ? undefined : change.diff,
+  }));
+}
+
+function gitLabFileCount(mr: RemoteMrContext["mr"]): number | undefined {
+  const count = Number.parseInt(mr.changes_count ?? "", 10);
+  if (!Number.isFinite(count)) return undefined;
+  return String(mr.changes_count).endsWith("+") ? count + 1 : count;
+}
+
+function gitHubInlineFiles(files: RemotePrContext["files"]): InlineFile[] {
+  return files.map((file) => {
+    const hunks = parseDiffHunks(file.patch ?? "");
+    const additions = hunks.reduce((sum, hunk) => sum + hunk.newChangedLines.length, 0);
+    const deletions = hunks.reduce((sum, hunk) => sum + hunk.oldChangedLines.length, 0);
+    const incomplete = additions < file.additions || deletions < file.deletions;
+    return { filePath: file.filename, diffText: incomplete ? undefined : file.patch };
+  });
+}
+
+const TRUNCATED_DIFF = "The provider reported a truncated diff. Additional changes may be missing.";
+
+function describeIncompletePatches(
+  files: InlineFile[],
+  expectedFiles?: number,
+  truncated = false
+): string | undefined {
+  const missing = files.filter((file) => !file.diffText?.trim());
+  const omitted = Math.max(0, (expectedFiles ?? 0) - files.length);
+  if (!missing.length && !omitted && !truncated) return undefined;
+  const details = missing.map((file) => `- Patch unavailable: \`${file.filePath}\``);
+  if (omitted) details.push(`- Changed files omitted by the provider: at least ${omitted}.`);
+  if (truncated) details.push(`- ${TRUNCATED_DIFF}`);
+  return [
+    "## Review Coverage",
+    "",
+    "Review is incomplete. Only available patches can be assessed.",
+    ...details,
+  ].join("\n");
+}
+
+export async function reviewInlineFiles(args: {
+  files: InlineFile[];
+  existingByFile: Map<string, GitLabInlineComment[]>;
+  llm: LlmClient;
+  mrContent: string;
+  mrCommits: string;
+  userFeedback?: string;
+  guidelines?: string;
+  expectedFiles?: number;
+  truncated?: boolean;
+  repoRoot?: string;
+}): Promise<
+  Pick<ReviewWorkflowResult, "output" | "overallSummary" | "inlineComments"> & {
+    findingSummaries: string[];
+  }
+> {
+  const inlineComments: ReviewWorkflowResult["inlineComments"] = [];
+  const findings: Array<{ summary: string; reportLine: string }> = [];
+  const cleanFiles: string[] = [];
+  const missingPatches: string[] = [];
+  const failedFiles: string[] = [];
+  let reviewed = 0;
+  const criticPrompt = await loadReviewCriticPrompt(args.repoRoot ?? ".");
+
+  for (const { filePath, diffText } of args.files) {
+    const hunks = parseDiffHunks(diffText ?? "");
+    if (
+      !diffText ||
+      !hunks.some((hunk) => hunk.newChangedLines.length || hunk.oldChangedLines.length)
+    ) {
+      missingPatches.push(filePath);
+      continue;
+    }
+
+    const context = {
+      filePath,
+      diffText,
+      mrContent: args.mrContent,
+      mrCommits: args.mrCommits,
+      existingInlineComments: args.existingByFile.get(filePath) ?? [],
+      userFeedback: args.userFeedback,
+      guidelines: args.guidelines,
+    };
+    const rawFindings = await runCritiquedReview({
+      name: DEFAULT_REVIEW_AGENT_NAME,
+      prompt: buildInlineReviewPrompt(context),
+      context,
+      criticPrompt,
+      llm: args.llm,
+      isValidRevision: (text) => parseInlineFindings(text) !== undefined,
+    })
+      .then(parseInlineFindings)
+      .catch(() => undefined);
+    if (!rawFindings) {
+      failedFiles.push(filePath);
+      continue;
+    }
+
+    reviewed += 1;
+    const actionable = rawFindings.filter((finding) => finding.should_comment);
+    if (!actionable.length) cleanFiles.push(filePath);
+    for (const finding of actionable) {
+      const resolved = resolveInlinePosition(
+        finding.line,
+        finding.position_type,
+        finding.evidence_snippet,
+        hunks
+      );
+      const location = resolved
+        ? `${resolved[1]} line ${resolved[0]}`
+        : "summary only: could not verify the changed line";
+      const severity = typeof finding.severity === "string" ? `[${finding.severity}] ` : "";
+      const summary = finding.summary?.trim() ?? "";
+      const fix = typeof finding.suggested_fix === "string" ? finding.suggested_fix.trim() : "";
+      findings.push({
+        summary,
+        reportLine: `- \`${filePath}\` (${location}): ${severity}${summary}${fix ? ` | Suggested fix: ${fix}` : ""}`,
+      });
+      if (resolved) {
+        inlineComments.push({
+          filePath,
+          line: resolved[0],
+          positionType: resolved[1],
+          comment: fix ? `${summary}\n\nSuggested fix:\n${fix}` : summary,
+        });
+      }
+    }
+  }
+
+  const expected = Math.max(args.files.length, args.expectedFiles ?? 0);
+  const coverage = [
+    ...missingPatches.map((path) => `- \`${path}\`: Patch unavailable.`),
+    ...failedFiles.map((path) => `- \`${path}\`: Analysis failed.`),
+  ];
+  if (expected > args.files.length) {
+    coverage.push(
+      `- Changed files omitted by the provider: at least ${expected - args.files.length}.`
+    );
+  }
+  if (args.truncated) coverage.push(`- ${TRUNCATED_DIFF}`);
+  const overallSummary = [
+    "## Overall Summary",
+    "",
+    `Reviewed ${reviewed} of ${expected} changed files.`,
+  ];
+  if (coverage.length) overallSummary.push("", ...coverage);
+  if (findings.length) overallSummary.push("", ...findings.map((finding) => finding.reportLine));
+  overallSummary.push(
+    "",
+    "## Overall Status",
+    reviewed < expected || reviewed === 0 || args.truncated
+      ? "Incomplete review — some changes could not be assessed."
+      : findings.length
+        ? "Discussion needed — findings require review."
+        : "No actionable findings in the reviewed files."
+  );
+
+  return {
+    output: cleanFiles.length
+      ? [
+          ...overallSummary,
+          "",
+          "## Files with no actionable findings",
+          "",
+          ...cleanFiles.map((path) => `- \`${path}\`: No issues found in this file.`),
+        ].join("\n")
+      : overallSummary.join("\n"),
+    overallSummary: overallSummary.join("\n"),
+    inlineComments,
+    findingSummaries: findings.map((finding) => finding.summary),
+  };
+}
+
+type InlineFinding = Record<string, unknown> & {
+  should_comment: boolean;
+  summary?: string;
+};
+
+function parseInlineFindings(text: string): InlineFinding[] | undefined {
+  const findings = extractJsonObject(text).findings;
+  return Array.isArray(findings) && findings.every(isInlineFinding) ? findings : undefined;
+}
+
+function isInlineFinding(value: unknown): value is InlineFinding {
+  if (!value || typeof value !== "object") return false;
+  const finding = value as Record<string, unknown>;
+  if (typeof finding.should_comment !== "boolean") return false;
+  return (
+    !finding.should_comment ||
+    (typeof finding.summary === "string" && Boolean(finding.summary.trim()))
+  );
+}
+
 async function buildInlineRemoteReview(
   input: ReviewWorkflowInput,
   gitlab: GitLabClient,
@@ -431,8 +522,9 @@ async function buildInlineRemoteReview(
   gitlabUrl: string,
   projectPath: string,
   mrIid: number,
-  mr: unknown,
-  changes: Array<{ old_path?: string; new_path?: string; diff?: string }>,
+  mr: RemoteMrContext["mr"],
+  changes: RemoteMrContext["changes"],
+  truncated: boolean,
   commits: unknown,
   userFeedback?: string,
   guidelines?: string
@@ -445,117 +537,21 @@ async function buildInlineRemoteReview(
     existingByFile.set(comment.filePath, items);
   }
 
-  const inlineCandidates: ReviewWorkflowResult["inlineComments"] = [];
-  const reviewLines: string[] = ["# File Review Summary", ""];
-  const mrContent = JSON.stringify(mr, null, 2);
-  const mrCommits = JSON.stringify(commits, null, 2);
-
-  for (const change of changes) {
-    const filePath = change.new_path ?? change.old_path;
-    const diffText = change.diff ?? "";
-    if (!filePath || !diffText.trim()) {
-      continue;
-    }
-
-    const diffHunks = parseDiffHunks(diffText);
-    const prompt = buildInlineReviewPrompt({
-      filePath,
-      diffText,
-      mrContent,
-      mrCommits,
-      existingInlineComments: existingByFile.get(filePath) ?? [],
+  return buildReviewResult({
+    ...(await reviewInlineFiles({
+      files: gitLabInlineFiles(changes),
+      existingByFile,
+      llm,
+      mrContent: JSON.stringify(mr, null, 2),
+      mrCommits: JSON.stringify(commits, null, 2),
       userFeedback: userFeedback ?? input.userFeedback,
       guidelines,
-    });
-    const reviewText = await runLlmPrompt(prompt, llm);
-    const parsed = extractJsonObject(reviewText);
-    const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : [];
-
-    let actionableCount = 0;
-    for (const raw of rawFindings) {
-      if (!raw || typeof raw !== "object") {
-        continue;
-      }
-      const finding = raw as Record<string, unknown>;
-      const shouldComment =
-        typeof finding.should_comment === "string"
-          ? finding.should_comment.trim().toLowerCase() === "true"
-          : Boolean(finding.should_comment);
-      if (!shouldComment) {
-        continue;
-      }
-
-      const summary = String(finding.summary ?? "").trim();
-      const severity = String(finding.severity ?? "").trim();
-      const fix = typeof finding.suggested_fix === "string" ? finding.suggested_fix.trim() : "";
-      if (!summary) {
-        continue;
-      }
-
-      actionableCount += 1;
-      const resolved = resolveInlinePosition(
-        finding.line,
-        finding.position_type,
-        finding.evidence_snippet,
-        diffHunks
-      );
-      const lineLabel = resolved ? String(resolved[0]) : "n/a";
-      const suffix = resolved ? "" : " (summary only: ambiguous line targeting)";
-      const severityPrefix = severity ? `[${severity}] ` : "";
-      if (fix) {
-        reviewLines.push(
-          `- \`${filePath}\` line \`${lineLabel}\`: ${severityPrefix}${summary} | Suggested fix: ${fix}${suffix}`
-        );
-      } else {
-        reviewLines.push(
-          `- \`${filePath}\` line \`${lineLabel}\`: ${severityPrefix}${summary}${suffix}`
-        );
-      }
-
-      if (resolved) {
-        const comment = fix ? `${summary}\n\nSuggested fix:\n${fix}` : summary;
-        inlineCandidates.push({
-          filePath,
-          line: resolved[0],
-          positionType: resolved[1],
-          comment,
-        });
-      }
-    }
-
-    if (actionableCount === 0) {
-      reviewLines.push(`- \`${filePath}\`: No issues found in this file.`);
-    }
-  }
-
-  const baseTemplate = await loadPrompt("review.txt", input.repoRoot);
-  const basePrompt = injectMergeRequestContextIntoTemplate(baseTemplate, {
-    mrContent,
-    mrChanges: JSON.stringify(changes, null, 2),
-    mrCommits,
-  });
-  const summaryPromptBase = [
-    "Using the following review instructions/context, provide only an MR-level final summary.",
-    "Return markdown with these sections only:",
-    "## Overall Summary",
-    "- 2-4 bullets summarizing key risks and positives.",
-    "## Overall Status",
-    "- One line: Looks good for me! / Needs work / Discussion needed.",
-    "",
-    basePrompt,
-  ].join("\n");
-  const effectiveFeedback = userFeedback ?? input.userFeedback;
-  const summaryPrompt = effectiveFeedback?.trim()
-    ? `Human feedback for this re-run:\n${effectiveFeedback.trim()}\n\n${summaryPromptBase}`
-    : summaryPromptBase;
-  const overallSummary = (await runLlmPrompt(summaryPrompt, llm)).trim();
-
-  const combined = `${reviewLines.join("\n")}\n\n# Overall MR Summary\n\n${overallSummary}`;
-  return buildReviewResult({
-    output: combined,
-    overallSummary,
-    inlineComments: inlineCandidates,
+      expectedFiles: gitLabFileCount(mr),
+      truncated,
+      repoRoot: input.repoRoot,
+    })),
     contextLabel: `MR !${mrIid} (${projectPath})`,
+    reviewedRevision: mr.diff_refs?.head_sha,
     mrIid,
     projectPath,
     gitlabUrl,
@@ -571,7 +567,7 @@ async function buildInlineGitHubReview(
   llm: LlmClient,
   repoPath: string,
   prNumber: number,
-  pr: unknown,
+  pr: RemotePrContext["pr"],
   files: RemotePrContext["files"],
   commits: unknown,
   userFeedback?: string,
@@ -594,116 +590,20 @@ async function buildInlineGitHubReview(
     existingByFile.set(comment.filePath, items);
   }
 
-  const inlineCandidates: ReviewWorkflowResult["inlineComments"] = [];
-  const reviewLines: string[] = ["# File Review Summary", ""];
-  const prContent = JSON.stringify(pr, null, 2);
-  const prCommits = JSON.stringify(commits, null, 2);
-
-  for (const file of files) {
-    const filePath = file.filename;
-    const diffText = file.patch ?? "";
-    if (!filePath || !diffText.trim()) {
-      continue;
-    }
-
-    const diffHunks = parseDiffHunks(diffText);
-    const prompt = buildInlineReviewPrompt({
-      filePath,
-      diffText,
-      mrContent: prContent,
-      mrCommits: prCommits,
-      existingInlineComments: existingByFile.get(filePath) ?? [],
+  return buildReviewResult({
+    ...(await reviewInlineFiles({
+      files: gitHubInlineFiles(files),
+      existingByFile,
+      llm,
+      mrContent: JSON.stringify(pr, null, 2),
+      mrCommits: JSON.stringify(commits, null, 2),
       userFeedback: userFeedback ?? input.userFeedback,
       guidelines,
-    });
-    const reviewText = await runLlmPrompt(prompt, llm);
-    const parsed = extractJsonObject(reviewText);
-    const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : [];
-
-    let actionableCount = 0;
-    for (const raw of rawFindings) {
-      if (!raw || typeof raw !== "object") {
-        continue;
-      }
-      const finding = raw as Record<string, unknown>;
-      const shouldComment =
-        typeof finding.should_comment === "string"
-          ? finding.should_comment.trim().toLowerCase() === "true"
-          : Boolean(finding.should_comment);
-      if (!shouldComment) {
-        continue;
-      }
-
-      const summary = String(finding.summary ?? "").trim();
-      const severity = String(finding.severity ?? "").trim();
-      const fix = typeof finding.suggested_fix === "string" ? finding.suggested_fix.trim() : "";
-      if (!summary) {
-        continue;
-      }
-
-      actionableCount += 1;
-      const resolved = resolveInlinePosition(
-        finding.line,
-        finding.position_type,
-        finding.evidence_snippet,
-        diffHunks
-      );
-      const lineLabel = resolved ? String(resolved[0]) : "n/a";
-      const suffix = resolved ? "" : " (summary only: ambiguous line targeting)";
-      const severityPrefix = severity ? `[${severity}] ` : "";
-      if (fix) {
-        reviewLines.push(
-          `- \`${filePath}\` line \`${lineLabel}\`: ${severityPrefix}${summary} | Suggested fix: ${fix}${suffix}`
-        );
-      } else {
-        reviewLines.push(
-          `- \`${filePath}\` line \`${lineLabel}\`: ${severityPrefix}${summary}${suffix}`
-        );
-      }
-
-      if (resolved) {
-        const comment = fix ? `${summary}\n\nSuggested fix:\n${fix}` : summary;
-        inlineCandidates.push({
-          filePath,
-          line: resolved[0],
-          positionType: resolved[1],
-          comment,
-        });
-      }
-    }
-
-    if (actionableCount === 0) {
-      reviewLines.push(`- \`${filePath}\`: No issues found in this file.`);
-    }
-  }
-
-  const baseTemplate = await loadPrompt("review.txt", input.repoRoot);
-  const basePrompt = injectMergeRequestContextIntoTemplate(baseTemplate, {
-    mrContent: prContent,
-    mrChanges: JSON.stringify(files, null, 2),
-    mrCommits: prCommits,
-  });
-  const summaryPromptBase = [
-    "Using the following review instructions/context, provide only a PR-level final summary.",
-    "Return markdown with these sections only:",
-    "## Overall Summary",
-    "- 2-4 bullets summarizing key risks and positives.",
-    "## Overall Status",
-    "- One line: Looks good for me! / Needs work / Discussion needed.",
-    "",
-    basePrompt,
-  ].join("\n");
-  const effectiveFeedback = userFeedback ?? input.userFeedback;
-  const summaryPrompt = effectiveFeedback?.trim()
-    ? `Human feedback for this re-run:\n${effectiveFeedback.trim()}\n\n${summaryPromptBase}`
-    : summaryPromptBase;
-  const overallSummary = (await runLlmPrompt(summaryPrompt, llm)).trim();
-
-  return buildReviewResult({
-    output: `${reviewLines.join("\n")}\n\n# Overall PR Summary\n\n${overallSummary}`,
-    overallSummary,
-    inlineComments: inlineCandidates,
+      expectedFiles: pr.changed_files,
+      repoRoot: input.repoRoot,
+    })),
     contextLabel: `PR #${prNumber} (${repoPath})`,
+    reviewedRevision: pr.head?.sha,
     prNumber,
     repoPath,
     githubUrl: "https://github.com",
@@ -724,7 +624,7 @@ async function generateRemoteReviewResult(
 ): Promise<ReviewWorkflowResult> {
   const phaseReporter = createWorkflowPhaseReporter(WORKFLOW_NAME, input.events);
 
-  const { projectPath, mrIid, mr, changes, commits, guidelines } =
+  const { projectPath, mrIid, mr, changes, truncated, commits, guidelines } =
     remoteContext ?? (await resolveRemoteMrContext(input, gitlab, runtime));
   const selectedAgents = normalizeReviewAgentNames(input.agentNames);
   const useAgentProfiles = shouldUseAgentProfiles(selectedAgents);
@@ -749,6 +649,7 @@ async function generateRemoteReviewResult(
       mrIid,
       mr,
       changes,
+      truncated,
       commits,
       userFeedback,
       guidelines
@@ -762,6 +663,7 @@ async function generateRemoteReviewResult(
     mrIid,
     mr,
     changes,
+    truncated,
     commits,
     guidelines,
   });
@@ -779,7 +681,7 @@ async function generateRemoteReviewResult(
       promptContext,
       repoRoot: input.repoRoot,
       llm,
-      userFeedback,
+      userFeedback: userFeedback ?? input.userFeedback,
     });
     phaseReporter.completed("generate_review", "Review generated.");
 
@@ -796,16 +698,12 @@ async function generateRemoteReviewResult(
     });
   }
 
-  const template = await loadPrompt("review.txt", input.repoRoot);
-  let prompt = injectMergeRequestContextIntoTemplate(template, {
-    mrContent: promptContext.mrContent,
-    mrChanges: promptContext.mrChanges,
-    mrCommits: promptContext.mrCommits,
-    guidelines,
+  const output = await runStandardReview({
+    promptContext,
+    repoRoot: input.repoRoot,
+    llm,
+    userFeedback: userFeedback ?? input.userFeedback,
   });
-  prompt = prependFeedback(prompt, userFeedback ?? input.userFeedback);
-
-  const output = await runLlmPrompt(prompt, llm);
   phaseReporter.completed("generate_review", "Review generated.");
 
   return buildReviewResult({
@@ -883,7 +781,7 @@ async function generateGitHubRemoteReviewResult(
       promptContext,
       repoRoot: input.repoRoot,
       llm,
-      userFeedback,
+      userFeedback: userFeedback ?? input.userFeedback,
     });
     phaseReporter.completed("generate_review", "Review generated.");
 
@@ -900,16 +798,12 @@ async function generateGitHubRemoteReviewResult(
     });
   }
 
-  const template = await loadPrompt("review.txt", input.repoRoot);
-  let prompt = injectMergeRequestContextIntoTemplate(template, {
-    mrContent: promptContext.mrContent,
-    mrChanges: promptContext.mrChanges,
-    mrCommits: promptContext.mrCommits,
-    guidelines,
+  const output = await runStandardReview({
+    promptContext,
+    repoRoot: input.repoRoot,
+    llm,
+    userFeedback: userFeedback ?? input.userFeedback,
   });
-  prompt = prependFeedback(prompt, userFeedback ?? input.userFeedback);
-
-  const output = await runLlmPrompt(prompt, llm);
   phaseReporter.completed("generate_review", "Review generated.");
 
   return buildReviewResult({
@@ -968,7 +862,7 @@ async function buildLocalPrompt(
       promptContext,
       repoRoot: input.repoRoot,
       llm,
-      userFeedback,
+      userFeedback: userFeedback ?? input.userFeedback,
     });
     phaseReporter.completed("local_review", "Local review generated.");
     return buildReviewResult({
@@ -981,18 +875,12 @@ async function buildLocalPrompt(
     });
   }
 
-  const template = await loadPrompt("review.txt", input.repoRoot);
-  const prompt = prependFeedback(
-    injectMergeRequestContextIntoTemplate(template, {
-      mrContent: promptContext.mrContent,
-      mrChanges: promptContext.mrChanges,
-      mrCommits: promptContext.mrCommits,
-      guidelines,
-    }),
-    userFeedback ?? input.userFeedback
-  );
-
-  const output = await runLlmPrompt(prompt, llm);
+  const output = await runStandardReview({
+    promptContext,
+    repoRoot: input.repoRoot,
+    llm,
+    userFeedback: userFeedback ?? input.userFeedback,
+  });
   phaseReporter.completed("local_review", "Local review generated.");
 
   return buildReviewResult({
@@ -1110,7 +998,14 @@ async function runReviewStateGraph(input: ReviewWorkflowInput): Promise<ReviewWo
     }
     const llm = createRuntimeLlmClient(runtime);
     const github = createRuntimeGitHubClient(runtime);
-    return generateGitHubRemoteReviewResult(input, github, llm, runtime, undefined, input.userFeedback);
+    return generateGitHubRemoteReviewResult(
+      input,
+      github,
+      llm,
+      runtime,
+      undefined,
+      input.userFeedback
+    );
   }
 
   const finalState = await runWorkflow<ReviewGraphState>({

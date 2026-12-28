@@ -10,6 +10,7 @@ PeerView CLI is a Bun + TypeScript command-line tool for GitLab merge request an
 - Create or update merge requests and pull requests with AI-generated title/description (`review --workflow create`)
 - Review and summarize local uncommitted changes via stdin diff (`--local`)
 - Optional inline comments posting to GitLab and GitHub (`--inline-comments`)
+- An automatic review critic checks draft findings against the diff and sends targeted feedback to the original reviewers before the review is finalized
 - Auto-detect Git provider (GitHub or GitLab) based on remote URL
 - Support for self-hosted GitLab instances
 
@@ -110,6 +111,23 @@ For development:
 ```bash
 bun install
 ```
+
+### Review quality evaluation
+
+The critic makes one extra model call for a group of review drafts, or one per
+reviewed file in inline mode. Only drafts it flags get a revision call. To
+customize the critic prompt, put `review-critic.txt` in `~/.pv/prompts/`.
+Files already present in `~/.pv/prompts/` take precedence over bundled prompts.
+
+- `bun run eval:review` checks the inline review pipeline with synthetic diffs
+  and scripted responses. It makes no model requests.
+- `bun run eval:review --live` sends those same diffs to the configured model.
+  The report includes heuristic finding precision, missed regressions, correct
+  inline placements, latency, and token usage (including the critic and any
+  revisions) when the provider reports it.
+  Inspect the case findings to confirm the automatic scoring.
+- Set `REVIEW_EVAL_INPUT_USD_PER_MILLION` and
+  `REVIEW_EVAL_OUTPUT_USD_PER_MILLION` to include estimated cost.
 
 ## Configuration
 

@@ -17,6 +17,7 @@
     "create-mr": "bun run packages/cli/src/cli.ts create-mr",
     "serve": "bun run build:web-bundle && bun run packages/cli/src/cli.ts serve",
     "test": "bun test tests --isolate",
+    "eval:review": "bun scripts/evaluate-review.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint packages/ tests/",
     "lint:fix": "biome lint --write packages/ tests/",

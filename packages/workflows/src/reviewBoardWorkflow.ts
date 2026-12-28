@@ -5,8 +5,6 @@ import {
   createRuntimeSvnClient,
   DEFAULT_REVIEW_AGENT_NAME,
   type LlmClient,
-  loadPrompt,
-  loadReviewAgentPrompt,
   loadSvnRepositoryGuidelines,
   loadWorkflowRuntime,
   normalizeReviewAgentNames,
@@ -18,12 +16,10 @@ import {
   runWorkflow,
   type WorkflowRuntime,
 } from "@pv/core";
-import { injectMergeRequestContextIntoTemplate } from "./reviewWorkflowHelper.js";
+import { runParallelAgentReviews, runStandardReview } from "./reviewAgents.js";
 import { createWorkflowPhaseReporter } from "./workflowEvents.js";
 
 const WORKFLOW_NAME = "review";
-
-type AgentExecutionResult = NonNullable<ReviewWorkflowResult["agentResults"]>[number];
 
 type ReviewBoardContext = {
   requestId: number;
@@ -106,132 +102,6 @@ function buildPromptContext(context: ReviewBoardContext) {
   };
 }
 
-function prependFeedback(prompt: string, feedback?: string): string {
-  return feedback?.trim()
-    ? `Human feedback for this re-run:\n${feedback.trim()}\n\n${prompt}`
-    : prompt;
-}
-
-async function runReviewAgent(args: {
-  agentName: string;
-  promptContext: ReturnType<typeof buildPromptContext>;
-  repoRoot: string;
-  llm: LlmClient;
-  userFeedback?: string;
-}): Promise<AgentExecutionResult> {
-  const template = await loadReviewAgentPrompt(args.agentName, args.repoRoot);
-  const prompt = prependFeedback(
-    injectMergeRequestContextIntoTemplate(template, {
-      mrContent: args.promptContext.mrContent,
-      mrChanges: args.promptContext.mrChanges,
-      mrCommits: args.promptContext.mrCommits,
-      guidelines: args.promptContext.guidelines,
-    }),
-    args.userFeedback
-  );
-
-  return {
-    name: args.agentName,
-    output: (await args.llm.generate(prompt)).trim(),
-  };
-}
-
-function fillAggregateTemplate(
-  template: string,
-  args: {
-    contextLabel: string;
-    successfulAgentOutputs: string;
-    failedAgents: string;
-  }
-): string {
-  return template
-    .replaceAll("{context_label}", args.contextLabel)
-    .replaceAll("{agent_outputs}", args.successfulAgentOutputs)
-    .replaceAll("{failed_agents}", args.failedAgents);
-}
-
-async function aggregateAgentOutputs(args: {
-  llm: LlmClient;
-  repoRoot: string;
-  promptContext: ReturnType<typeof buildPromptContext>;
-  successfulAgents: AgentExecutionResult[];
-  failedAgents: AgentExecutionResult[];
-}): Promise<string> {
-  const template = await loadPrompt("review-aggregate.txt", args.repoRoot);
-  const prompt = fillAggregateTemplate(template, {
-    contextLabel: args.promptContext.contextLabel,
-    successfulAgentOutputs: args.successfulAgents
-      .map((result) => `## ${result.name}\n${result.output}`)
-      .join("\n\n"),
-    failedAgents:
-      args.failedAgents.length > 0
-        ? args.failedAgents
-            .map((result) => `- ${result.name}: ${result.error ?? "Unknown error"}`)
-            .join("\n")
-        : "- None",
-  });
-
-  return (await args.llm.generate(prompt)).trim();
-}
-
-async function runParallelAgentReviews(args: {
-  selectedAgents: string[];
-  promptContext: ReturnType<typeof buildPromptContext>;
-  repoRoot: string;
-  llm: LlmClient;
-  userFeedback?: string;
-}): Promise<{ output: string; aggregated: boolean; agentResults: AgentExecutionResult[] }> {
-  const settled = await Promise.allSettled(
-    args.selectedAgents.map((agentName) =>
-      runReviewAgent({
-        agentName,
-        promptContext: args.promptContext,
-        repoRoot: args.repoRoot,
-        llm: args.llm,
-        userFeedback: args.userFeedback,
-      })
-    )
-  );
-
-  const agentResults: AgentExecutionResult[] = settled.map((result, index) =>
-    result.status === "fulfilled"
-      ? result.value
-      : {
-          name: args.selectedAgents[index],
-          output: "",
-          failed: true,
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
-        }
-  );
-
-  const successfulAgents = agentResults.filter((result) => !result.failed);
-  const failedAgents = agentResults.filter((result) => result.failed);
-
-  if (successfulAgents.length === 0) {
-    throw new Error("All review agents failed. No aggregated review could be generated.");
-  }
-
-  if (successfulAgents.length === 1 && args.selectedAgents.length === 1) {
-    return {
-      output: successfulAgents[0].output,
-      aggregated: false,
-      agentResults,
-    };
-  }
-
-  return {
-    output: await aggregateAgentOutputs({
-      llm: args.llm,
-      repoRoot: args.repoRoot,
-      promptContext: args.promptContext,
-      successfulAgents,
-      failedAgents,
-    }),
-    aggregated: true,
-    agentResults,
-  };
-}
-
 export async function runReviewBoardWorkflow(
   input: ReviewWorkflowInput & { userFeedback?: string }
 ): Promise<ReviewWorkflowResult> {
@@ -269,6 +139,12 @@ export async function runReviewBoardWorkflow(
         const diffSet = await rb.getLatestDiffSet(requestId);
         if (!diffSet) {
           throw new Error(`No diffs found for review request #${requestId}`);
+        }
+        if (
+          state.input.expectedRevision &&
+          String(diffSet.revision) !== state.input.expectedRevision
+        ) {
+          throw new Error("Review Board diff revision changed before review.");
         }
         const files = await rb.getFileDiffs(requestId, diffSet.id);
         const rawDiff = await rb.getRawDiff(requestId, diffSet.revision);
@@ -323,18 +199,12 @@ export async function runReviewBoardWorkflow(
           };
         }
 
-        const template = await loadPrompt("review.txt", state.input.repoRoot);
-        const prompt = prependFeedback(
-          injectMergeRequestContextIntoTemplate(template, {
-            mrContent: promptContext.mrContent,
-            mrChanges: promptContext.mrChanges,
-            mrCommits: promptContext.mrCommits,
-            guidelines: promptContext.guidelines,
-          }),
-          state.pendingFeedback
-        );
-
-        const reviewOutput = await llm.generate(prompt);
+        const reviewOutput = await runStandardReview({
+          promptContext,
+          repoRoot: state.input.repoRoot,
+          llm,
+          userFeedback: state.pendingFeedback,
+        });
 
         phaseReporter.completed("generate_review", "Generated review analysis.");
 
@@ -404,7 +274,8 @@ export async function maybePostReviewBoardComment(
   result: ReviewWorkflowResult,
   _mode: string,
   enabled: boolean,
-  rbToken: string
+  rbToken: string,
+  beforePublish?: () => Promise<void>
 ): Promise<{ summaryNoteId?: string; inlineNoteIds: string[] } | null> {
   if (!enabled || !result.rbUrl || !result.mrIid) return null;
 
@@ -412,6 +283,7 @@ export async function maybePostReviewBoardComment(
   const requestId = result.mrIid;
   const summaryBody = result.overallSummary || result.output;
   const review = await rb.createReview(requestId, summaryBody);
+  await beforePublish?.();
   await rb.publishReview(requestId, review.id);
 
   return { summaryNoteId: String(review.id), inlineNoteIds: [] };

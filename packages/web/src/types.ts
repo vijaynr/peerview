@@ -93,6 +93,7 @@ export type ReviewWorkflowResult = {
   output: string;
   contextLabel: string;
   overallSummary?: string;
+  reviewedRevision?: string;
   selectedAgents: string[];
   aggregated: boolean;
   agentResults?: Array<{
