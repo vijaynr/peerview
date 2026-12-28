@@ -62,7 +62,7 @@ export function getWebAppHtml(styles: string, options?: { desktop?: boolean }): 
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>PeerView</title>
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#141916" />
     <link rel="icon" type="image/svg+xml" href="${WEB_APP_FAVICON_ROUTE}" />
     <script>
 (() => {
@@ -70,7 +70,7 @@ export function getWebAppHtml(styles: string, options?: { desktop?: boolean }): 
     const storedTheme = window.localStorage.getItem("pv:web-theme");
     if (storedTheme === "light") {
       document.documentElement.classList.remove("dark");
-      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#f3f7fc");
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", "#f7f6f2");
     }
   } catch {}
 })();
@@ -79,7 +79,7 @@ export function getWebAppHtml(styles: string, options?: { desktop?: boolean }): 
 ${styles}
 body { margin: 0; }
 cr-dashboard-app { display: block; }
-cr-stat-card, cr-review-list, cr-request-item, cr-provider-card, cr-config-card, cr-diff-viewer, cr-dashboard-header, cr-overview-page, cr-provider-page, cr-settings-page, cr-theme-toggle, cr-queue-rail, cr-workspace-panel, cr-analysis-rail, cr-review-panel, cr-summary-panel, cr-chat-panel, cr-comments-workspace, cr-inline-comment-popover, cr-commits-list, cr-discussion-thread, cr-config-input, cr-provider-summary-card, cr-provider-icon, cr-toast-notification { display: contents; }
+cr-stat-card, cr-review-list, cr-request-item, cr-provider-card, cr-config-card, cr-dashboard-header, cr-overview-page, cr-provider-page, cr-settings-page, cr-theme-toggle, cr-queue-rail, cr-workspace-panel, cr-analysis-rail, cr-review-panel, cr-summary-panel, cr-chat-panel, cr-comments-workspace, cr-inline-comment-popover, cr-commits-list, cr-discussion-thread, cr-config-input, cr-provider-summary-card, cr-provider-icon, cr-toast-notification { display: contents; }
 cr-sidebar-nav { display: contents; }
 mini-sidebar { display: contents; }
 ${getBootLoaderStyles()}

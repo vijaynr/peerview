@@ -17,16 +17,9 @@ import type {
   ReviewTarget,
   ReviewWorkflowResult,
 } from "./types.js";
-import { isDesktop, desktopFetch, initBridge } from "./desktop-bridge.js";
+import { isDesktop, desktopFetch } from "./desktop-bridge.js";
 
 type JsonObject = Record<string, unknown>;
-
-// Initialise the desktop RPC bridge once (no-op if not in desktop mode)
-if (isDesktop()) {
-  initBridge().catch((err) =>
-    console.error("[api] Failed to initialise desktop bridge:", err),
-  );
-}
 
 /**
  * Transport-aware fetch wrapper.
@@ -166,27 +159,40 @@ function normalizeReviewTarget(provider: ProviderId, item: unknown): ReviewTarge
 
 function normalizeCommit(item: unknown): ReviewCommit {
   const record = asRecord(item);
+  const commit = asRecord(record.commit);
   const authorRecord = asRecord(record.author);
+  const authorMetadata = asRecord(commit.author);
+  const message = stringValue(record, "message") ?? stringValue(commit, "message");
+  const date = stringValue(record, "authored_date", "created_at", "date", "timestamp") ??
+    stringValue(authorMetadata, "date");
+  const timestamp = date ? Date.parse(date) : NaN;
+  const suppliedParents = record.parent_ids ?? record.parents;
+  const parents = Array.isArray(suppliedParents)
+    ? suppliedParents.map((parent) => typeof parent === "string" ? parent : stringValue(asRecord(parent), "sha", "id"))
+      .filter((parent): parent is string => Boolean(parent))
+    : undefined;
+  const url = stringValue(record, "html_url", "web_url");
 
   return {
     id:
       stringValue(record, "id", "sha", "commit_id", "revision") ??
       String(numberValue(record, "id") ?? ""),
-    title: stringValue(record, "title", "message") ?? stringValue(record, "summary") ?? "Commit",
+    title: stringValue(record, "title", "summary") ?? message?.split(/\r?\n/, 1)[0] ?? "Commit",
+    message,
     author:
       identityValue(authorRecord, "name", "username", "login") ??
-      stringValue(record, "author_name", "author"),
-    createdAt: normalizeUpdatedAt(
-      stringValue(record, "created_at", "authored_date", "date", "timestamp")
-    ),
-    raw: record,
+      stringValue(record, "author_name", "author") ?? identityValue(authorMetadata, "name"),
+    createdAt: date,
+    timestamp: Number.isFinite(timestamp) ? timestamp : undefined,
+    parents,
+    url: url && /^https?:\/\//i.test(url) ? url : undefined,
   };
 }
 
 function normalizeDiffFile(
   provider: ProviderId,
   item: unknown,
-  diffSetId?: number
+  diffSet?: { id: number; revision?: number } | null
 ): ReviewDiffFile {
   const record = asRecord(item);
   const path =
@@ -216,7 +222,8 @@ function normalizeDiffFile(
     additions: numberValue(record, "additions", "insertions"),
     deletions: numberValue(record, "deletions", "deleted"),
     patch: stringValue(record, "diff", "patch"),
-    diffSetId,
+    diffSetId: diffSet?.id,
+    diffRevision: diffSet?.revision,
     fileDiffId: provider === "reviewboard" ? numberValue(record, "id", "fileDiffId") : undefined,
     raw: record,
   };
@@ -297,6 +304,13 @@ function providerListState(provider: ProviderId, state: ReviewState): string {
   return state;
 }
 
+function sortDiscussions(threads: ReviewDiscussionThread[]) {
+  return threads.map((thread) => {
+    const last = thread.messages.at(-1);
+    return { thread, timestamp: Date.parse(last?.updatedAt ?? last?.createdAt ?? "") || 0 };
+  }).sort((left, right) => right.timestamp - left.timestamp).map(({ thread }) => thread);
+}
+
 function normalizeGitLabDiscussions(items: unknown[]): ReviewDiscussionThread[] {
   const threads: ReviewDiscussionThread[] = [];
 
@@ -308,21 +322,25 @@ function normalizeGitLabDiscussions(items: unknown[]): ReviewDiscussionThread[] 
       .map((note) => {
         const author = asRecord(note.author);
         const position = asRecord(note.position);
+        const permissions = asRecord(note.current_user);
         const lineRange = asRecord(position.line_range);
         const lineRangeEnd = asRecord(lineRange.end);
-        const inlinePath = stringValue(position, "new_path", "old_path") ?? "";
-        const inlineLine = numberValue(position, "new_line", "old_line");
+        const positionType: "old" | "new" = numberValue(position, "new_line") === undefined ? "old" : "new";
+        const inlinePath = (positionType === "old"
+          ? stringValue(position, "old_path", "new_path")
+          : stringValue(position, "new_path", "old_path")) ?? "";
+        const inlineLine = numberValue(position, positionType === "old" ? "old_line" : "new_line");
         const inlineEnd =
           numberValue(lineRangeEnd, "new_line", "old_line", "line") ?? inlineLine;
-        const positionType: "new" | "old" =
-          position.new_line !== undefined ? "new" : "old";
 
         return {
           id: String(numberValue(note, "id") ?? stringValue(note, "id") ?? "0"),
           body: stringValue(note, "body") ?? "",
           author: identityValue(author, "name", "username"),
-          createdAt: normalizeUpdatedAt(stringValue(note, "created_at")),
-          updatedAt: normalizeUpdatedAt(stringValue(note, "updated_at")),
+          createdAt: stringValue(note, "created_at"),
+          updatedAt: stringValue(note, "updated_at"),
+          canEdit: booleanValue(permissions, "can_edit"),
+          canDelete: booleanValue(permissions, "can_delete"),
           inline: inlinePath
             ? {
                 filePath: inlinePath,
@@ -348,16 +366,13 @@ function normalizeGitLabDiscussions(items: unknown[]): ReviewDiscussionThread[] 
         : "General discussion",
       replyable: true,
       replyTargetId: String(stringValue(discussion, "id") ?? ""),
-      resolved: booleanValue(discussion, "resolved"),
+      resolved: booleanValue(discussion, "resolved") ??
+        (Array.isArray(discussion.notes) ? booleanValue(asRecord(discussion.notes[0]), "resolved") : undefined),
       messages,
     });
   }
 
-  return threads.sort((left, right) => {
-    const leftDate = Date.parse(left.messages[left.messages.length - 1]?.updatedAt ?? "");
-    const rightDate = Date.parse(right.messages[right.messages.length - 1]?.updatedAt ?? "");
-    return (Number.isFinite(rightDate) ? rightDate : 0) - (Number.isFinite(leftDate) ? leftDate : 0);
-  });
+  return sortDiscussions(threads);
 }
 
 function normalizeGitHubDiscussions(payload: {
@@ -378,8 +393,8 @@ function normalizeGitHubDiscussions(payload: {
           id: String(numberValue(comment, "id") ?? stringValue(comment, "id") ?? "0"),
           body: stringValue(comment, "body") ?? "",
           author: stringValue(author, "login"),
-          createdAt: normalizeUpdatedAt(stringValue(comment, "created_at")),
-          updatedAt: normalizeUpdatedAt(stringValue(comment, "updated_at")),
+          createdAt: stringValue(comment, "created_at"),
+          updatedAt: stringValue(comment, "updated_at"),
           url: stringValue(comment, "html_url"),
         },
       ],
@@ -395,47 +410,48 @@ function normalizeGitHubDiscussions(payload: {
     }
   });
 
-  const rootIdFor = (comment: JsonObject) => {
-    let current = comment;
-    let parentId = numberValue(current, "inReplyToId", "in_reply_to_id");
-
-    while (parentId !== undefined) {
-      const parent = reviewById.get(parentId);
-      if (!parent) {
-        break;
-      }
+  const rootById = new Map<number, number>();
+  const rootIdFor = (id: number) => {
+    let current = id;
+    const chain = new Set<number>();
+    while (!rootById.has(current) && !chain.has(current)) {
+      chain.add(current);
+      const parent = numberValue(reviewById.get(current) ?? {}, "inReplyToId", "in_reply_to_id");
+      if (parent === undefined || !reviewById.has(parent)) break;
       current = parent;
-      parentId = numberValue(current, "inReplyToId", "in_reply_to_id");
     }
-
-    return numberValue(current, "id") ?? 0;
+    const root = rootById.get(current) ?? current;
+    for (const member of chain) rootById.set(member, root);
+    return root;
   };
 
   const reviewThreadsMap = new Map<number, JsonObject[]>();
   reviewComments.forEach((comment) => {
-    const rootId = rootIdFor(comment);
+    const id = numberValue(comment, "id");
+    if (id === undefined) return;
+    const rootId = rootIdFor(id);
     const thread = reviewThreadsMap.get(rootId) ?? [];
     thread.push(comment);
     reviewThreadsMap.set(rootId, thread);
   });
 
   const reviewThreads = Array.from(reviewThreadsMap.entries()).map(([rootId, comments]) => {
-    const sorted = [...comments].sort((left, right) => {
-      const leftDate = Date.parse(stringValue(left, "createdAt", "created_at") ?? "");
-      const rightDate = Date.parse(stringValue(right, "createdAt", "created_at") ?? "");
-      return (Number.isFinite(leftDate) ? leftDate : 0) - (Number.isFinite(rightDate) ? rightDate : 0);
-    });
+    const sorted = comments.map((comment) => ({
+      comment,
+      timestamp: Date.parse(stringValue(comment, "createdAt", "created_at") ?? "") || 0,
+      root: Number(numberValue(comment, "id") === rootId),
+    })).sort((left, right) => right.root - left.root || left.timestamp - right.timestamp)
+      .map(({ comment }) => comment);
     const root = sorted[0] ?? {};
     const titlePath = stringValue(root, "filePath", "path") ?? "Inline thread";
     const titleLine = numberValue(root, "line", "start_line");
-    const lastMessage = sorted[sorted.length - 1];
 
     return {
       id: `review:${rootId}`,
       kind: "inline" as const,
       title: `${titlePath}${titleLine ? `:${titleLine}` : ""}`,
       replyable: true,
-      replyTargetId: String(numberValue(lastMessage, "id") ?? rootId),
+      replyTargetId: String(rootId),
       messages: sorted.map((comment) => {
         const author = asRecord(comment.user);
         const side = stringValue(comment, "side", "start_side");
@@ -443,8 +459,8 @@ function normalizeGitHubDiscussions(payload: {
           id: String(numberValue(comment, "id") ?? "0"),
           body: stringValue(comment, "body") ?? "",
           author: stringValue(author, "login", "name") ?? stringValue(comment, "author"),
-          createdAt: normalizeUpdatedAt(stringValue(comment, "createdAt", "created_at")),
-          updatedAt: normalizeUpdatedAt(stringValue(comment, "updatedAt", "updated_at")),
+          createdAt: stringValue(comment, "createdAt", "created_at"),
+          updatedAt: stringValue(comment, "updatedAt", "updated_at"),
           url: stringValue(comment, "htmlUrl", "html_url"),
           inline: {
             filePath: stringValue(comment, "filePath", "path") ?? titlePath,
@@ -457,13 +473,7 @@ function normalizeGitHubDiscussions(payload: {
     } satisfies ReviewDiscussionThread;
   });
 
-  return [...reviewThreads, ...issueThreads].sort((left, right) => {
-    const leftMessage = left.messages[left.messages.length - 1];
-    const rightMessage = right.messages[right.messages.length - 1];
-    const leftDate = Date.parse(leftMessage?.updatedAt ?? leftMessage?.createdAt ?? "");
-    const rightDate = Date.parse(rightMessage?.updatedAt ?? rightMessage?.createdAt ?? "");
-    return (Number.isFinite(rightDate) ? rightDate : 0) - (Number.isFinite(leftDate) ? leftDate : 0);
-  });
+  return sortDiscussions([...reviewThreads, ...issueThreads]);
 }
 
 function queryWithRepositoryContext(path: string, context?: RepositoryContext): string {
@@ -606,20 +616,22 @@ export async function loadReviewDiffs(
     return data.map((item) => normalizeDiffFile(provider, item));
   }
 
-  const data = await fetchJson<{ diffSet: { id: number } | null; files: unknown[] }>(
+  const data = await fetchJson<{ diffSet: { id: number; revision?: number } | null; files: unknown[] }>(
     queryWithRepositoryContext(`/api/reviewboard/review-requests/${targetId}/diffs`, context)
   );
-  const diffSetId = data.diffSet?.id;
-  return data.files.map((item) => normalizeDiffFile(provider, item, diffSetId));
+  return data.files.map((item) => normalizeDiffFile(provider, item, data.diffSet));
 }
 
 export async function loadReviewBoardFilePatch(
   targetId: number,
   diffSetId: number,
-  fileDiffId: number
+  fileDiffId: number,
+  revision?: number
 ): Promise<string> {
+  const query = new URLSearchParams({ format: "patch" });
+  if (revision !== undefined) query.set("revision", String(revision));
   const data = await fetchJson<{ diff?: string }>(
-    `/api/reviewboard/review-requests/${targetId}/diffs/${diffSetId}/files/${fileDiffId}`
+    `/api/reviewboard/review-requests/${targetId}/diffs/${diffSetId}/files/${fileDiffId}?${query}`
   );
   return typeof data.diff === "string" ? data.diff : "";
 }
@@ -783,6 +795,7 @@ export async function postInlineComment(args: {
   filePath: string;
   line: number;
   positionType: "new" | "old";
+  source?: { oldFilePath?: string; oldLine?: number };
   body: string;
   repositoryContext?: RepositoryContext;
 }): Promise<void> {

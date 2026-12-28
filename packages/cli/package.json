@@ -10,10 +10,10 @@
     "@pv/core": "workspace:*",
     "@pv/workflows": "workspace:*",
     "@pv/server": "workspace:*",
-    "ora": "^9.4.1",
+    "ora": "^10.0.0",
     "prompts": "^2.4.2",
-    "marked": "^18.0.14",
-    "marked-terminal": "^7.3.0"
+    "marked": "^18.4.4",
+    "marked-terminal": "^8.0.4"
   },
   "devDependencies": {
     "@types/prompts": "^2.4.9"

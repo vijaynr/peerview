@@ -295,13 +295,18 @@ export class GitLabClient {
   }
 
   /**
-   * Returns all commits included in a merge request (up to 100).
+   * Returns all commits included in a merge request.
    */
   async getMergeRequestCommits(projectPath: string, mrIid: number): Promise<GitLabCommit[]> {
     const ep = encodeProject(projectPath);
-    return this.http.get<GitLabCommit[]>(
-      `/api/v4/projects/${ep}/merge_requests/${mrIid}/commits?per_page=100`
-    );
+    const commits: GitLabCommit[] = [];
+    for (let page = 1;; page++) {
+      const result = await this.http.get<GitLabCommit[]>(
+        `/api/v4/projects/${ep}/merge_requests/${mrIid}/commits?per_page=100&page=${page}`
+      );
+      commits.push(...result);
+      if (result.length < 100) return commits;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -418,9 +423,16 @@ export class GitLabClient {
    */
   async listDiscussions(projectPath: string, mrIid: number): Promise<GitLabDiscussion[]> {
     const ep = encodeProject(projectPath);
-    return this.http.get<GitLabDiscussion[]>(
-      `/api/v4/projects/${ep}/merge_requests/${mrIid}/discussions?per_page=100`
-    );
+    const discussions: GitLabDiscussion[] = [];
+    const pageSize = 100;
+
+    for (let page = 1; ; page++) {
+      const result = await this.http.get<GitLabDiscussion[]>(
+        `/api/v4/projects/${ep}/merge_requests/${mrIid}/discussions?per_page=${pageSize}&page=${page}`
+      );
+      discussions.push(...result);
+      if (result.length < pageSize) return discussions;
+    }
   }
 
   /**
@@ -484,6 +496,7 @@ export class GitLabClient {
    * @param line     - The line number to comment on (in the new or old version).
    * @param endLine  - Last line of a multi-line selection. Omit for single-line.
    * @param positionType - Whether `line` refers to the new (`"new"`) or old (`"old"`) file version.
+   * @param source - Original path for a renamed file and original line number for context.
    *
    * @returns The created discussion/note ID.
    */
@@ -495,7 +508,7 @@ export class GitLabClient {
     line: number,
     endLine?: number,
     positionType: "new" | "old" = "new",
-    source?: { expectedRevision?: string }
+    source?: { oldFilePath?: string; oldLine?: number; expectedRevision?: string }
   ): Promise<string> {
     const ep = encodeProject(projectPath);
     const mr = await this.getMergeRequest(projectPath, mrIid);
@@ -504,7 +517,6 @@ export class GitLabClient {
     if (!diffRefs?.base_sha || !diffRefs.start_sha || !diffRefs.head_sha) {
       throw new Error("Merge request diff refs are missing; cannot create inline comment.");
     }
-
     if (source?.expectedRevision && diffRefs.head_sha !== source.expectedRevision) {
       throw new Error("Merge request revision changed. Run the review again before posting inline comments.");
     }
@@ -514,14 +526,15 @@ export class GitLabClient {
       base_sha: diffRefs.base_sha,
       start_sha: diffRefs.start_sha,
       head_sha: diffRefs.head_sha,
+      new_path: filePath,
+      old_path: source?.oldFilePath ?? filePath,
     };
 
     if (positionType === "old") {
-      position.old_path = filePath;
       position.old_line = line;
     } else {
-      position.new_path = filePath;
       position.new_line = line;
+      if (source?.oldLine !== undefined) position.old_line = source.oldLine;
     }
 
     // Multi-line comment: attach a line_range to the position

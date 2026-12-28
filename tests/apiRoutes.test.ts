@@ -24,6 +24,7 @@ const getMergeRequestMock = mock(async () => ({ iid: 7, title: "MR 7", state: "o
 const getMergeRequestChangesMock = mock(async () => [{ old_path: "a.ts", new_path: "a.ts" }]);
 const getMergeRequestCommitsMock = mock(async () => [{ id: "abc123" }]);
 const addMergeRequestCommentMock = mock(async () => "https://gitlab.example.com/mr/7#note_1");
+const addInlineMergeRequestCommentMock = mock(async () => "note_2");
 const updateMergeRequestDiscussionNoteMock = mock(async () => ({ id: 401, body: "Updated" }));
 const deleteMergeRequestDiscussionNoteMock = mock(async () => {});
 const listGitHubPullRequestsMock = mock(async () => [{ number: 12, title: "PR 12" }]);
@@ -51,9 +52,14 @@ const getCurrentUserMock = mock(async () => ({
 const listRepositoriesMock = mock(async () => [{ id: 9, name: "demo-repo" }]);
 const listReviewRequestsMock = mock(async () => [{ id: 42, summary: "RR 42" }]);
 const getReviewRequestMock = mock(async () => ({ id: 42, summary: "RR 42" }));
-const getLatestDiffSetMock = mock(async () => ({ id: 77 }));
+const getLatestDiffSetMock = mock(async () => ({ id: 77, revision: 3 }));
 const getFileDiffsMock = mock(async () => [{ id: 1001, sourceFile: "src/app.ts" }]);
-const getFileDiffDataMock = mock(async () => ({ id: 1001, diff: "@@ -1 +1 @@" }));
+const getFileDiffDataMock = mock(async () => ({ chunks: [] }));
+const getDiffSetMock = mock(async (_requestId: number, diffSetId: number) =>
+  diffSetId === 77 ? { id: 77, revision: 3 } : null
+);
+const reviewBoardPatch = "@@ -1 +1 @@\n-before\n+after  \n";
+const getFilePatchMock = mock(async () => reviewBoardPatch);
 const createReviewRequestMock = mock(async () => ({ id: 43 }));
 const updateReviewRequestDraftMock = mock(async () => ({ id: 42, summary: "Updated RR" }));
 const uploadReviewRequestDiffMock = mock(async () => ({ id: 88 }));
@@ -133,6 +139,7 @@ mock.module("@pv/core", () =>
     getMergeRequestChanges: getMergeRequestChangesMock,
     getMergeRequestCommits: getMergeRequestCommitsMock,
     addMergeRequestComment: addMergeRequestCommentMock,
+    addInlineMergeRequestComment: addInlineMergeRequestCommentMock,
     updateMergeRequestDiscussionNote: updateMergeRequestDiscussionNoteMock,
     deleteMergeRequestDiscussionNote: deleteMergeRequestDiscussionNoteMock,
     listGitHubPullRequests: listGitHubPullRequestsMock,
@@ -151,6 +158,10 @@ mock.module("@pv/core", () =>
     getLatestDiffSet: getLatestDiffSetMock,
     getFileDiffs: getFileDiffsMock,
     getFileDiffData: getFileDiffDataMock,
+    createReviewBoardClient: () => ({
+      getDiffSet: getDiffSetMock,
+      getFilePatch: getFilePatchMock,
+    }),
     createReviewRequest: createReviewRequestMock,
     updateReviewRequestDraft: updateReviewRequestDraftMock,
     uploadReviewRequestDiff: uploadReviewRequestDiffMock,
@@ -174,6 +185,7 @@ afterEach(() => {
   getMergeRequestChangesMock.mockClear();
   getMergeRequestCommitsMock.mockClear();
   addMergeRequestCommentMock.mockClear();
+  addInlineMergeRequestCommentMock.mockClear();
   updateMergeRequestDiscussionNoteMock.mockClear();
   deleteMergeRequestDiscussionNoteMock.mockClear();
   listGitHubPullRequestsMock.mockClear();
@@ -192,6 +204,8 @@ afterEach(() => {
   getLatestDiffSetMock.mockClear();
   getFileDiffsMock.mockClear();
   getFileDiffDataMock.mockClear();
+  getDiffSetMock.mockClear();
+  getFilePatchMock.mockClear();
   createReviewRequestMock.mockClear();
   updateReviewRequestDraftMock.mockClear();
   uploadReviewRequestDiffMock.mockClear();
@@ -331,6 +345,33 @@ describe("API routes", () => {
       url: "https://gitlab.example.com/mr/7#note_1",
     });
     expect(remoteToProjectPathMock).toHaveBeenCalled();
+  });
+
+  it("passes both sides of a renamed GitLab context line to inline comments", async () => {
+    const port = await startApiServer();
+    const response = await fetch(`http://localhost:${port}/api/gitlab/merge-requests/7/inline-comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        body: "Check this context line",
+        filePath: "src/new.ts",
+        line: 17,
+        source: { oldFilePath: "src/old.ts", oldLine: 10 },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(addInlineMergeRequestCommentMock).toHaveBeenCalledWith(
+      "https://gitlab.example.com",
+      "gitlab-key",
+      "group/project",
+      7,
+      "Check this context line",
+      "src/new.ts",
+      17,
+      "new",
+      { oldFilePath: "src/old.ts", oldLine: 10 }
+    );
   });
 
   it("edits and deletes GitLab discussion notes", async () => {
@@ -604,11 +645,39 @@ describe("API routes", () => {
     expect(await detailResponse.json()).toMatchObject({ id: 42 });
     expect(diffsResponse.status).toBe(200);
     expect(await diffsResponse.json()).toMatchObject({
-      diffSet: { id: 77 },
+      diffSet: { id: 77, revision: 3 },
       files: [{ id: 1001 }],
     });
+    expect(getFileDiffsMock).toHaveBeenCalledWith("https://reviews.example.com", "rb-token", 42, 3);
     expect(fileResponse.status).toBe(200);
-    expect(await fileResponse.json()).toMatchObject({ id: 1001 });
+    expect(await fileResponse.json()).toEqual({ chunks: [] });
+  });
+
+  it("serves a lazy Review Board patch by resolving its diff-set ID to a revision", async () => {
+    const port = await startApiServer();
+    const base = `http://localhost:${port}/api/reviewboard/review-requests/42/diffs`;
+    const response = await fetch(`${base}/77/files/1001?format=patch`);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ diff: reviewBoardPatch });
+    expect(getDiffSetMock).toHaveBeenCalledWith(42, 77);
+    expect(getFilePatchMock).toHaveBeenCalledWith(42, 3, 1001);
+    expect(getFileDiffDataMock).not.toHaveBeenCalled();
+
+    const missing = await fetch(`${base}/99/files/1001?format=patch`);
+    expect(missing.status).toBe(404);
+    expect(getFilePatchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches a Review Board patch directly when the revision is already known", async () => {
+    const port = await startApiServer();
+    const base = `http://localhost:${port}/api/reviewboard/review-requests/42/diffs`;
+    const response = await fetch(`${base}/77/files/1001?format=patch&revision=3`);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ diff: reviewBoardPatch });
+    expect(getFilePatchMock).toHaveBeenCalledWith(42, 3, 1001);
+    expect(getDiffSetMock).not.toHaveBeenCalled();
   });
 
   it("creates and publishes Review Board resources", async () => {

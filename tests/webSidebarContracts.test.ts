@@ -31,6 +31,8 @@ describe("web sidebar contracts", () => {
     ]);
 
     expect(stylesSource).toContain(".cr-app-sidebar");
-    expect(appSource).toContain("lg:ml-72");
+    expect(appSource).toContain('class="cr-app-body"');
+    expect(stylesSource).toContain(".cr-app-body { margin-left: var(--cr-sidebar-width); }");
+    expect(stylesSource).toContain(".cr-layout--sidebar-collapsed { --cr-sidebar-width: 4.5rem; }");
   });
 });

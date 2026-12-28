@@ -172,8 +172,12 @@ export type ReviewTarget = {
 export type ReviewCommit = {
   id: string;
   title: string;
+  message?: string;
   author?: string;
   createdAt?: string;
+  timestamp?: number;
+  parents?: string[];
+  url?: string;
   raw?: Record<string, unknown>;
 };
 
@@ -186,8 +190,21 @@ export type ReviewDiffFile = {
   deletions?: number;
   patch?: string;
   diffSetId?: number;
+  diffRevision?: number;
   fileDiffId?: number;
   raw?: Record<string, unknown>;
+};
+
+export type SelectedInlineTarget = {
+  filePath: string;
+  oldFilePath?: string;
+  oldLine?: number;
+  line: number;
+  positionType: "new" | "old";
+  text: string;
+  key: string;
+  anchorTop: number;
+  anchorLeft: number;
 };
 
 export type CRConfigRecord = {
@@ -219,15 +236,6 @@ export type CRConfigRecord = {
   reviewboardWebhookEnabled?: boolean;
 };
 
-export type ParsedDiffLine = {
-  kind: "header" | "context" | "add" | "remove";
-  text: string;
-  oldLineNumber?: number;
-  newLineNumber?: number;
-  commentable: boolean;
-  positionType?: "old" | "new";
-};
-
 export type ReviewDiscussionMessage = {
   id: string;
   body: string;
@@ -235,6 +243,8 @@ export type ReviewDiscussionMessage = {
   createdAt?: string;
   updatedAt?: string;
   url?: string;
+  canEdit?: boolean;
+  canDelete?: boolean;
   inline?: {
     filePath: string;
     line?: number;
@@ -251,6 +261,12 @@ export type ReviewDiscussionThread = {
   replyTargetId?: string;
   resolved?: boolean;
   messages: ReviewDiscussionMessage[];
+};
+
+export type ReviewCommentLocation = {
+  fileId: string;
+  line?: number;
+  positionType?: "old" | "new";
 };
 
 export const providerOrder: ProviderId[] = ["gitlab", "github", "reviewboard"];

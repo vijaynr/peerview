@@ -1,6 +1,6 @@
 import { LitElement, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import { MessageSquare, RefreshCw, Send } from "lucide";
+import { Send } from "lucide";
 import { Alert } from "@mariozechner/mini-lit/dist/Alert.js";
 import { Button } from "@mariozechner/mini-lit/dist/Button.js";
 import type { ReviewChatContext, ReviewChatHistoryEntry } from "../types.js";
@@ -50,21 +50,10 @@ export class CrChatPanel extends LitElement {
       return html`
         <div class="cr-chat-shell cr-chat-shell--empty">
           <div class="cr-chat-empty">
-            <div class="cr-chat-empty__icon">
-              <cr-icon .icon=${MessageSquare} .size=${28}></cr-icon>
-            </div>
-            <div class="cr-chat-empty__title">Start a conversation</div>
-            <div class="cr-chat-empty__desc">
-              Load the review context to ask questions about risks, test gaps,
-              intent, or specific files.
-            </div>
             ${Button({ variant: "default", size: "sm", className: "gap-1.5 mt-2",
               disabled: this.loadingChat,
               onClick: () => this.emit("load-chat-context"),
-              children: html`
-                ${this.loadingChat ? html`<span class="cr-spinner cr-spinner--xs"></span>` : html`<cr-icon .icon=${MessageSquare} .size=${14}></cr-icon>`}
-                ${this.loadingChat ? "Loading…" : "Load context"}
-              `
+              children: this.loadingChat ? "Starting chat…" : "Start chat"
             })}
           </div>
         </div>
@@ -73,27 +62,9 @@ export class CrChatPanel extends LitElement {
 
     return html`
       <div class="cr-chat-shell">
-        <!-- Context bar -->
-        <div class="cr-chat-context-bar">
-          <div class="cr-chat-context-bar__text">
-            Context loaded
-          </div>
-          ${Button({ variant: "ghost", size: "sm", className: "gap-1",
-            disabled: this.loadingChat,
-            onClick: () => this.emit("load-chat-context"),
-            children: html`<cr-icon .icon=${RefreshCw} .size=${12}></cr-icon> Refresh`
-          })}
-        </div>
-
         <!-- Message feed -->
         <div class="cr-chat-feed">
-          ${this.chatHistory.length === 0
-            ? html`
-                <div class="cr-chat-feed__hint">
-                  Ask about risks, intent, test coverage, or a specific diff chunk.
-                </div>
-              `
-            : this.chatHistory.flatMap((entry) => [
+          ${this.chatHistory.flatMap((entry) => [
                 html`
                   <div class="cr-chat-msg cr-chat-msg--user">
                     <div class="cr-chat-msg__bubble cr-chat-msg__bubble--user">
@@ -115,11 +86,7 @@ export class CrChatPanel extends LitElement {
           ${this.loadingChat
             ? html`
                 <div class="cr-chat-msg cr-chat-msg--assistant">
-                  <div class="cr-chat-msg__bubble cr-chat-msg__bubble--assistant cr-chat-msg__bubble--typing">
-                    <span class="cr-chat-typing">
-                      <span></span><span></span><span></span>
-                    </span>
-                  </div>
+                  <span role="status" class="text-sm text-muted-foreground">Waiting for a reply…</span>
                 </div>
               `
             : ""}
@@ -130,6 +97,7 @@ export class CrChatPanel extends LitElement {
           <textarea
             class="cr-chat-input__field"
             rows="1"
+            aria-label="Question"
             placeholder="Ask a question…"
             .value=${this.chatQuestion}
             @input=${(e: Event) => {

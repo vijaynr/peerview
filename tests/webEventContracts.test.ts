@@ -12,16 +12,17 @@ describe("web event contracts", () => {
     expect(source).toContain("@post-discussion-reply=");
     expect(source).toContain("@save-discussion-message-edit=");
     expect(source).toContain("@delete-discussion-message=");
+    expect(source).toContain("@refresh-discussions=");
+    expect(source).toContain("@open-comment-location=");
   });
 
-  it("renders reply timestamps using relative time formatting", async () => {
+  it("uses semantic timestamps and keeps message actions and bounded reply pages", async () => {
     const source = await Bun.file(discussionThreadPath).text();
 
-    expect(source).toContain("const relativeTimestamp = timestamp");
-    expect(source).toContain("this.formatRelativeTime(timestamp)");
+    expect(source).toContain("<time datetime=${date}>${dateLabel(date)}</time>");
+    expect(source).toContain("messages.slice(start, end)");
     expect(source).toContain('"start-edit-discussion-message"');
     expect(source).toContain('"save-discussion-message-edit"');
     expect(source).toContain('"delete-discussion-message"');
-    expect(source).not.toContain("${timestamp ? html`<span>${timestamp}</span>` : \"\"}");
   });
 });

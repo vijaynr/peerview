@@ -1,21 +1,9 @@
-import { LitElement, html, nothing } from "lit";
+import { LitElement, html, nothing, type PropertyValues } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { Alert } from "@mariozechner/mini-lit/dist/Alert.js";
 import { Button } from "@mariozechner/mini-lit/dist/Button.js";
+import type { SelectedInlineTarget } from "../types.js";
 import "./cr-icon.js";
-
-type SelectedInlineTarget = {
-  filePath: string;
-  line: number;
-  positionType: "new" | "old";
-  text: string;
-  key: string;
-  anchorTop: number;
-  anchorLeft: number;
-};
-
-const sectionEyebrowClass =
-  "text-[0.72rem] font-semibold tracking-[0.08em] text-foreground/40";
 
 @customElement("cr-inline-comment-popover")
 export class CrInlineCommentPopover extends LitElement {
@@ -25,8 +13,28 @@ export class CrInlineCommentPopover extends LitElement {
   @property({ type: Boolean }) postingInline = false;
   @property({ type: Boolean }) isReviewBoard = false;
 
+  private previousFocus: HTMLElement | null = null;
+
   override createRenderRoot() {
     return this;
+  }
+
+  protected override updated(changed: PropertyValues<this>) {
+    if (!changed.has("selectedLine")) return;
+    if (this.selectedLine) {
+      if (document.activeElement instanceof HTMLElement && !this.contains(document.activeElement)) {
+        this.previousFocus = document.activeElement;
+      }
+      this.querySelector("textarea")?.focus({ preventScroll: true });
+    } else {
+      if (document.activeElement === document.body) {
+        const target = this.previousFocus?.isConnected
+          ? this.previousFocus
+          : this.parentElement?.querySelector<HTMLElement>(".cr-diff-viewer__code-scroll");
+        target?.focus({ preventScroll: true });
+      }
+      this.previousFocus = null;
+    }
   }
 
   private emit(name: string, detail?: unknown) {
@@ -48,7 +56,7 @@ export class CrInlineCommentPopover extends LitElement {
     );
     const top = Math.min(
       Math.max(16, this.selectedLine.anchorTop - 28),
-      Math.max(16, window.innerHeight - 160)
+      Math.max(16, window.innerHeight - 368)
     );
 
     return `left:${left}px;top:${top}px;position:fixed;z-index:30;width:${popoverWidth}px;`;
@@ -59,15 +67,18 @@ export class CrInlineCommentPopover extends LitElement {
 
     return html`
       <div
-        class="rounded-[0.75rem] border border-border bg-card/98 p-4 backdrop-blur-md"
+        class="rounded-[0.75rem] border border-border bg-card/98 p-4 backdrop-blur-md max-h-[min(22rem,calc(100dvh-2rem))] overflow-auto"
         style="${this.popoverStyle()}box-shadow: 0 4px 16px rgba(0,0,0,0.2)"
+        role="dialog" aria-label="Inline comment"
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Escape") this.emit("close-inline");
+        }}
       >
         <div class="flex items-start justify-between gap-3">
           <div>
             <h3 class="text-sm font-semibold text-foreground/92">
               Inline comment
             </h3>
-            <div class=${sectionEyebrowClass}>Comment on selected line</div>
           </div>
           ${Button({ variant: "ghost", size: "sm",
             onClick: () => this.emit("close-inline"),
@@ -76,7 +87,7 @@ export class CrInlineCommentPopover extends LitElement {
         </div>
 
         <div
-          class="mt-3 rounded-[0.7rem] border border-primary/20 bg-primary/8 px-3 py-3 text-xs"
+          class="mt-2 text-xs"
         >
           <div class="font-mono text-primary">
             ${this.selectedLine.filePath}:${this.selectedLine.line}
@@ -95,7 +106,8 @@ export class CrInlineCommentPopover extends LitElement {
           <textarea
             class="cr-textarea min-h-28 text-sm w-full"
             rows="5"
-            placeholder="Write a precise inline note"
+            aria-label="Inline comment"
+            placeholder="Write a comment"
             .value=${this.inlineDraft}
             @input=${(e: Event) => {
               this.emit(
@@ -105,15 +117,11 @@ export class CrInlineCommentPopover extends LitElement {
             }}
           ></textarea>
           <div class="flex items-center justify-between gap-2">
-            <div class="text-xs text-foreground/50">
-              Inline feedback posts directly to the provider thread for this
-              line.
-            </div>
             ${Button({ variant: "default", size: "sm", className: "gap-1.5", type: "button",
               disabled: this.postingInline || this.isReviewBoard || !this.inlineDraft.trim(),
               loading: this.postingInline,
               onClick: () => this.emit("post-inline-comment"),
-              children: this.postingInline ? "Posting…" : "Post inline"
+              children: this.postingInline ? "Posting…" : "Post comment"
             })}
           </div>
         </div>

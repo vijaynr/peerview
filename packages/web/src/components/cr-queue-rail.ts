@@ -1,7 +1,6 @@
 import { LitElement, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import { Search } from "lucide";
-import { Select } from "@mariozechner/mini-lit/dist/Select.js";
+import { RefreshCw, Search } from "lucide";
 import {
   providerLabels,
   providerQueueLabels,
@@ -54,29 +53,25 @@ export class CrQueueRail extends LitElement {
     );
   }
 
-  private formatLabel(value: string) {
-    const normalized = value.replace(/[_-]+/g, " ").trim();
-    return normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : "";
-  }
-
-  private queueCountLabel(count: number) {
-    if (this.provider === "gitlab") return `${count} merge request${count === 1 ? "" : "s"}`;
-    if (this.provider === "github") return `${count} pull request${count === 1 ? "" : "s"}`;
-    return `${count} review request${count === 1 ? "" : "s"}`;
-  }
-
   render() {
     const filtered = this.filteredTargets;
     const queueLabel = providerQueueLabels[this.provider];
+    const searching = Boolean(this.searchTerm.trim());
+    let emptyTitle = "";
+    let emptyDescription = "";
+
+    if (!this.selectedRepository) {
+      emptyTitle = this.repositoryLoading
+        ? "Loading repositories…"
+        : `Choose a ${providerLabels[this.provider]} repository`;
+    } else if (searching) {
+      emptyTitle = "No matching requests";
+      emptyDescription = "Try a different title, author, branch, or request number.";
+    }
 
     return html`
-      <section
-        class="rounded-lg border border-border bg-card flex flex-col h-full min-h-0 overflow-hidden"
-      >
-        <div class="flex h-full min-h-0 flex-col p-4">
-          <!-- Repository section -->
-          <div class="flex flex-col gap-1.5">
-            <div class="text-xs font-semibold tracking-widest uppercase text-muted-foreground">Repository</div>
+      <section class="cr-queue-surface" aria-label=${queueLabel}>
+          <div class="cr-queue-repository">
             <cr-provider-repository-picker
               .provider=${this.provider}
               .options=${this.repositoryOptions}
@@ -86,33 +81,31 @@ export class CrQueueRail extends LitElement {
             ></cr-provider-repository-picker>
           </div>
 
-          <hr class="border-t border-border my-3" />
-
-          <!-- Queue section -->
-          <div class="flex flex-col gap-1.5 flex-auto min-h-0 overflow-hidden">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold tracking-widest uppercase text-muted-foreground">${queueLabel}</span>
-              <span class="text-xs text-muted-foreground">${this.queueCountLabel(filtered.length)}</span>
+          <div class="cr-queue-controls">
+            <div class="cr-queue-heading">
+              <h2>${queueLabel}</h2>
+              ${this.selectedRepository ? html`
+                <button type="button" class="cr-queue-refresh" title="Refresh queue" aria-label="Refresh queue"
+                  ?disabled=${this.loadingTargets} @click=${() => this.emit("queue-refresh")}>
+                  <cr-icon .icon=${RefreshCw} .size=${15}></cr-icon>
+                </button>
+              ` : ""}
             </div>
 
-            <div class="flex items-center gap-1.5">
-              ${Select({
-                value: this.stateFilter,
-                size: "sm",
-                width: "110px",
-                disabled: !this.selectedRepository,
-                options: reviewStates.map((state) => ({
-                  value: state,
-                  label: this.formatLabel(state),
-                })),
-                onChange: (value) => this.emit("state-filter-change", value),
-              })}
-              <label class="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 h-9 text-sm flex items-center gap-2 flex-1 min-w-0">
+            <div class="cr-queue-filters">
+              <select aria-label="Request state" ?disabled=${!this.selectedRepository}
+                @change=${(event: Event) => this.emit("state-filter-change", (event.target as HTMLSelectElement).value)}>
+                ${reviewStates.map((state) => html`<option value=${state} ?selected=${state === this.stateFilter}>
+                  ${state === "opened" ? "Open" : this.provider === "reviewboard" && state === "merged"
+                    ? "Submitted" : state.charAt(0).toUpperCase() + state.slice(1)}
+                </option>`)}
+              </select>
+              <label class="cr-queue-search">
                 <cr-icon .icon=${Search} .size=${14}></cr-icon>
                 <input
                   type="search"
-                  class="grow text-sm min-w-0"
-                  placeholder="Search…"
+                  aria-label="Search requests"
+                  placeholder="Search requests"
                   ?disabled=${!this.selectedRepository}
                   .value=${this.searchTerm}
                   @input=${(e: Event) => {
@@ -121,20 +114,20 @@ export class CrQueueRail extends LitElement {
                 />
               </label>
             </div>
-
-            <cr-review-list
-              .provider=${this.provider}
-              .targets=${filtered}
-              .selectedId=${this.selectedTarget?.id ?? 0}
-              .loading=${this.loadingTargets}
-              .error=${this.targetsError}
-              .configured=${this.configured}
-              .emptyTitle=${this.selectedRepository ? "" : `${providerLabels[this.provider]} repository required`}
-              .emptyDescription=${this.selectedRepository ? "" : `Choose a repository above to load its review queue.`}
-              @review-selected=${(e: CustomEvent<ReviewTarget>) => this.emit("target-selected", e.detail)}
-            ></cr-review-list>
           </div>
-        </div>
+
+          <cr-review-list
+            .provider=${this.provider}
+            .targets=${filtered}
+            .selectedId=${this.selectedTarget?.id ?? 0}
+            .loading=${this.loadingTargets}
+            .error=${this.targetsError}
+            .configured=${this.configured}
+            .emptyTitle=${emptyTitle}
+            .emptyDescription=${emptyDescription}
+            .showState=${this.stateFilter === "all"}
+            @review-selected=${(e: CustomEvent<ReviewTarget>) => this.emit("target-selected", e.detail)}
+          ></cr-review-list>
       </section>
     `;
   }

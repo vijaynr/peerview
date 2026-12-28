@@ -606,6 +606,19 @@ describe("Webhook Server", () => {
     expect(loadDashboardDataMock).toHaveBeenCalledTimes(1);
   });
 
+  it("should serve the desktop dashboard on loopback", async () => {
+    const { server } = await startTestServer({
+      desktop: true,
+      enableWeb: true,
+      enableWebhook: false,
+    });
+
+    expect(server.url.hostname).toBe("127.0.0.1");
+    const response = await fetch(server.url);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('data-desktop="true"');
+  });
+
   it("should return 400 for a malformed JSON body on the GitLab webhook", async () => {
     const { port } = await startTestServer();
 

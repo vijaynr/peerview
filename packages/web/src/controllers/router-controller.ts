@@ -12,8 +12,8 @@ const ROUTE_MAP: Record<string, DashboardSection> = {
 const DEFAULT_SECTION: DashboardSection = "overview";
 
 function parseHash(): DashboardSection {
-  const hash = window.location.hash.replace(/^#\/?/, "");
-  return ROUTE_MAP[hash] ?? DEFAULT_SECTION;
+  const section = window.location.hash.replace(/^#\/?/, "").split("?", 1)[0];
+  return Object.hasOwn(ROUTE_MAP, section) ? ROUTE_MAP[section] : DEFAULT_SECTION;
 }
 
 export class RouterController implements ReactiveController {
@@ -34,6 +34,7 @@ export class RouterController implements ReactiveController {
   hostConnected() {
     window.addEventListener("hashchange", this.handleHashChange);
     this.section = parseHash();
+    this.lastHash = window.location.hash;
   }
 
   hostDisconnected() {
@@ -41,17 +42,33 @@ export class RouterController implements ReactiveController {
   }
 
   navigate(section: DashboardSection) {
+    if (this.section === section) return;
     this.section = section;
     this.host.requestUpdate();
-    window.location.hash = `#/${section}`;
+    this.lastHash = `#/${section}`;
+    window.location.hash = this.lastHash;
   }
 
+  get query() {
+    return new URLSearchParams(window.location.hash.split("?")[1]);
+  }
+
+  setQuery(query: URLSearchParams, replace: boolean) {
+    const hash = `#/${this.section}${query.size ? `?${query}` : ""}`;
+    if (hash === window.location.hash) return;
+    this.lastHash = hash;
+    if (replace) window.history.replaceState(window.history.state, "", hash);
+    else window.location.hash = hash;
+  }
+
+  private lastHash = window.location.hash;
+
   private handleHashChange = () => {
+    if (this.lastHash === window.location.hash) return;
+    this.lastHash = window.location.hash;
     const next = parseHash();
-    if (next !== this.section) {
-      this.section = next;
-      this.host.requestUpdate();
-      this.onChange?.(next);
-    }
+    this.section = next;
+    this.host.requestUpdate();
+    this.onChange?.(next);
   };
 }

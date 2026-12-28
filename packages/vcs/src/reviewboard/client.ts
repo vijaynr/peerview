@@ -128,18 +128,48 @@ export class ReviewBoardClient {
   // -------------------------------------------------------------------------
 
   async getLatestDiffSet(requestId: number): Promise<ReviewBoardDiffSet | null> {
-    const response = await this.http.requestJSON<{ diffs: ReviewBoardDiffSet[] }>(
-      `/api/review-requests/${requestId}/diffs/`
-    );
-    const diffs = response.diffs ?? [];
+    const diffs = await this.listDiffSets(requestId);
     return diffs.at(-1) ?? null;
   }
 
-  async getFileDiffs(requestId: number, diffSetId: number): Promise<ReviewBoardFileDiff[]> {
-    const response = await this.http.requestJSON<{ files: ReviewBoardFileDiff[] }>(
-      `/api/review-requests/${requestId}/diffs/${diffSetId}/files/`
+  async getDiffSet(requestId: number, diffSetId: number): Promise<ReviewBoardDiffSet | null> {
+    const diffs = await this.listDiffSets(requestId);
+    return diffs.find((diff) => diff.id === diffSetId) ?? null;
+  }
+
+  private async listDiffSets(requestId: number): Promise<ReviewBoardDiffSet[]> {
+    const endpoint = `/api/review-requests/${requestId}/diffs/`;
+    const diffs: ReviewBoardDiffSet[] = [];
+    while (true) {
+      const response = await this.http.requestJSON<{
+        diffs?: ReviewBoardDiffSet[];
+        links?: { next?: { href: string } };
+      }>(diffs.length ? `${endpoint}?start=${diffs.length}` : endpoint);
+      const page = response.diffs ?? [];
+      diffs.push(...page);
+      if (!response.links?.next || !page.length) return diffs;
+    }
+  }
+
+  async getFileDiffs(requestId: number, revision: number): Promise<ReviewBoardFileDiff[]> {
+    const endpoint = `/api/review-requests/${requestId}/diffs/${revision}/files/`;
+    const files: ReviewBoardFileDiff[] = [];
+    while (true) {
+      const response = await this.http.requestJSON<{
+        files?: ReviewBoardFileDiff[];
+        links?: { next?: { href: string } };
+      }>(`${endpoint}?max-results=200&start=${files.length}`);
+      const page = response.files ?? [];
+      files.push(...page);
+      if (!response.links?.next || !page.length) return files;
+    }
+  }
+
+  async getFilePatch(requestId: number, revision: number, fileDiffId: number): Promise<string> {
+    const patch = await this.http.requestText(
+      `/api/review-requests/${requestId}/diffs/${revision}/files/${fileDiffId}/`
     );
-    return response.files ?? [];
+    return patch ?? "";
   }
 
   async getFileDiffData(

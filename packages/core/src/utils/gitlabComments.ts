@@ -49,7 +49,8 @@ export function addInlineMergeRequestComment(
   body: string,
   filePath: string,
   line: number,
-  positionType: "new" | "old" = "new"
+  positionType: "new" | "old" = "new",
+  source?: { oldFilePath?: string; oldLine?: number }
 ): Promise<string> {
   return client(baseUrl, token).addInlineComment(
     projectPath,
@@ -58,7 +59,8 @@ export function addInlineMergeRequestComment(
     filePath,
     line,
     undefined,
-    positionType
+    positionType,
+    source
   );
 }
 

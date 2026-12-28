@@ -1,9 +1,14 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "outDir": "dist-ts",
-    "rootDir": "src",
-    "types": ["bun"]
+    "paths": {
+      "electrobun": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/main": ["./.hutch/devkit/api/sdks/main/index.ts"],
+      "electrobun/main/paths": ["./.hutch/devkit/api/sdks/main/entries/paths.ts"],
+      "electrobun/rpc": ["./.hutch/devkit/api/sdks/main/entries/rpc.ts"],
+      "electrobun/view": ["./.hutch/devkit/api/browser/index.ts"]
+    }
   },
-  "include": ["src/**/*"]
+  "include": ["src", "electrobun.config.ts", "../web/src/generated.d.ts"],
+  "exclude": []
 }

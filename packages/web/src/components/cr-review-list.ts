@@ -1,5 +1,6 @@
 import { LitElement, html } from "lit";
-import { FolderSearch } from "lucide";
+import { repeat } from "lit/directives/repeat.js";
+import { ChevronRight } from "lucide";
 import { Badge } from "@mariozechner/mini-lit/dist/Badge.js";
 import { providerLabels, type ProviderId, type ReviewTarget } from "../types.js";
 import "./cr-icon.js";
@@ -14,6 +15,7 @@ export class CrReviewList extends LitElement {
     configured: { type: Boolean },
     emptyTitle: {},
     emptyDescription: {},
+    showState: { type: Boolean },
   };
 
   override createRenderRoot() { return this; }
@@ -26,6 +28,7 @@ export class CrReviewList extends LitElement {
   declare configured: boolean;
   declare emptyTitle: string;
   declare emptyDescription: string;
+  declare showState: boolean;
 
   constructor() {
     super();
@@ -37,6 +40,7 @@ export class CrReviewList extends LitElement {
     this.configured = true;
     this.emptyTitle = "";
     this.emptyDescription = "";
+    this.showState = false;
   }
 
   private emitSelect(target: ReviewTarget) {
@@ -48,14 +52,7 @@ export class CrReviewList extends LitElement {
       })
     );
   }
-  private stateBadgeVariant(state: string | undefined): "default" | "secondary" | "destructive" | "outline" {
-    if (!state) return "secondary";
-    if (state.includes("open") || state.includes("pending")) return "outline";
-    if (state.includes("merge") || state.includes("submitted")) return "default";
-    return "destructive";
-  }
-
-private formatLabel(value: string | undefined) {
+  private formatLabel(value: string | undefined) {
     if (!value) {
       return "";
     }
@@ -88,9 +85,8 @@ private formatLabel(value: string | undefined) {
     return html`
       <div class="min-h-0 flex-1 overflow-y-auto pr-1">
         <div class="cr-empty-state ${warning ? "cr-empty-state--warning" : ""}">
-          <div class="cr-empty-state__icon"><cr-icon .icon=${FolderSearch} .size=${24}></cr-icon></div>
           <div class="cr-empty-state__title">${title}</div>
-          <div class="cr-empty-state__description">${description}</div>
+          ${description ? html`<div class="cr-empty-state__description">${description}</div>` : ""}
         </div>
       </div>
     `;
@@ -105,10 +101,10 @@ private formatLabel(value: string | undefined) {
       );
     }
 
-    if (this.loading) {
+    if (this.loading && this.targets.length === 0) {
       return html`
         <div class="min-h-0 flex-1 overflow-y-auto pr-1">
-          <div class="cr-loader-shell">
+          <div class="cr-loader-shell" role="status">
             <span class="cr-spinner cr-spinner--sm"></span>
             <span class="text-sm text-foreground/50">Loading ${this.requestLabel()}…</span>
           </div>
@@ -128,50 +124,38 @@ private formatLabel(value: string | undefined) {
       if (this.emptyTitle || this.emptyDescription) {
         return this.renderStateShell(
           this.emptyTitle || `No ${this.requestLabel()} selected`,
-          this.emptyDescription || `Choose a repository to load the queue.`,
+          this.emptyDescription,
         );
       }
 
       return this.renderStateShell(
         `No ${this.requestLabel()} found`,
-        `Try a different state filter or search query. The ${providerLabels[this.provider]} queue does not have any matching ${this.requestLabel()}.`,
+        "Try a different status.",
       );
     }
 
     return html`
-      <div class="min-h-0 flex-1 overflow-y-auto pr-1">
-        <div class="flex flex-col gap-2">
-        ${this.targets.map(
+      <ul class="cr-queue-list">
+        ${repeat(this.targets, (target) => target.id,
           (target) => html`
-            <div
-              class="rounded-lg bg-muted/75 border cursor-pointer transition-all px-3 py-2.5
-                ${target.id === this.selectedId
-                  ? "border-primary/50 bg-primary/10"
-                  : "border-foreground/10 hover:border-primary/40 hover:bg-card"}"
-              @click=${() => this.emitSelect(target)}
-            >
-              <div class="flex flex-col gap-1.5">
-                <div class="flex items-start justify-between gap-2">
-                  <h3 class="font-semibold text-sm leading-snug">
-                    <span class="text-primary font-mono text-xs mr-1">${this.requestPrefix(target)}</span>
-                    ${target.title}
-                  </h3>
-                  ${target.state
-                    ? Badge({ variant: this.stateBadgeVariant(target.state), className: "shrink-0 text-[0.65rem]", children: this.formatLabel(target.state) })
-                    : ""}
-                </div>
-                <div class="flex flex-wrap gap-2 text-xs text-foreground/50">
-                  <span>${target.author || "Unknown author"}</span>
-                  ${target.updatedAt ? html`<span>· ${target.updatedAt}</span>` : ""}
-                  ${target.sourceBranch ? html`<span class="font-mono">${target.sourceBranch}${target.targetBranch ? ` → ${target.targetBranch}` : ""}</span>` : ""}
+            <li>
+              <button type="button" class="cr-queue-row" aria-current=${target.id === this.selectedId ? "true" : "false"}
+                @click=${() => this.emitSelect(target)}>
+                <span class="cr-queue-row__marker">
+                  <code>${this.requestPrefix(target)}</code>
+                  <cr-icon .icon=${ChevronRight} .size=${14}></cr-icon>
+                </span>
+                <strong class="cr-queue-row__title">${target.title}</strong>
+                <span class="cr-queue-row__meta">
+                  ${target.author ? html`<span>${target.author}</span>` : ""}
+                  ${this.showState && target.state ? html`<span>${this.formatLabel(target.state)}</span>` : ""}
                   ${target.draft ? Badge({ variant: "secondary", className: "text-[0.65rem]", children: "Draft" }) : ""}
-                </div>
-              </div>
-            </div>
+                </span>
+              </button>
+            </li>
           `
         )}
-        </div>
-      </div>
+      </ul>
     `;
   }
 

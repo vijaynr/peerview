@@ -16,7 +16,7 @@ PeerView CLI is a Bun + TypeScript command-line tool for GitLab merge request an
 
 ## Requirements
 
-- [Bun](https://bun.sh/) 1.x
+- [Bun](https://bun.sh/) 1.5.0 (see [`.bun-version`](.bun-version))
 - Access to PeerView/OpenAI-compatible API
 - GitLab token with `api` scope (for GitLab)
 - GitHub Personal Access Token with `repo` scope (for GitHub)
@@ -111,6 +111,11 @@ For development:
 ```bash
 bun install
 ```
+
+For desktop development, run `bun run desktop:dev`. Electrobun downloads its
+matching Hutch toolchain and SDK on first use. Run `bun run typecheck:desktop`
+to prepare the SDK and check the desktop code, or `bun run desktop:build` to
+package the app for your current platform.
 
 ### Review quality evaluation
 
