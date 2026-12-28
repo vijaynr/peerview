@@ -49,26 +49,30 @@ export function parseDiffHunks(diffText: string): DiffHunk[] {
       continue;
     }
 
-    if (line.startsWith("+++") || line.startsWith("---")) {
+    if (line.startsWith("diff --git ")) {
+      currentHunk = null;
+      continue;
+    }
+    if (!currentHunk || !/^[+ -]/.test(line)) {
       continue;
     }
 
     if (line.startsWith("+")) {
-      currentHunk?.newChangedLines.push(newLine);
-      currentHunk?.lines.push({ kind: "new", line: newLine, content: line.slice(1) });
+      currentHunk.newChangedLines.push(newLine);
+      currentHunk.lines.push({ kind: "new", line: newLine, content: line.slice(1) });
       newLine += 1;
       continue;
     }
 
     if (line.startsWith("-")) {
-      currentHunk?.oldChangedLines.push(oldLine);
-      currentHunk?.lines.push({ kind: "old", line: oldLine, content: line.slice(1) });
+      currentHunk.oldChangedLines.push(oldLine);
+      currentHunk.lines.push({ kind: "old", line: oldLine, content: line.slice(1) });
       oldLine += 1;
       continue;
     }
 
     const content = line.startsWith(" ") ? line.slice(1) : line;
-    currentHunk?.lines.push({ kind: "context", oldLine, newLine, content });
+    currentHunk.lines.push({ kind: "context", oldLine, newLine, content });
     oldLine += 1;
     newLine += 1;
   }

@@ -264,21 +264,49 @@ export class GitLabClient {
    * Returns the file-level diff changes for a merge request.
    */
   async getMergeRequestDiff(projectPath: string, mrIid: number): Promise<GitLabMrChange[]> {
+    return (await this.getMergeRequestDiffWithCoverage(projectPath, mrIid)).changes;
+  }
+
+  async getMergeRequestDiffWithCoverage(
+    projectPath: string,
+    mrIid: number
+  ): Promise<{ changes: GitLabMrChange[]; truncated: boolean }> {
     const ep = encodeProject(projectPath);
-    const response = await this.http.get<GitLabMrChangesResponse>(
-      `/api/v4/projects/${ep}/merge_requests/${mrIid}/changes`
-    );
-    return response.changes ?? [];
+    const endpoint = `/api/v4/projects/${ep}/merge_requests/${mrIid}/changes`;
+    const response = await this.http.get<GitLabMrChangesResponse>(endpoint);
+    const storedChanges = response.changes ?? [];
+    if (response.overflow !== true) return { changes: storedChanges, truncated: false };
+
+    try {
+      const raw = await this.http.get<GitLabMrChangesResponse>(
+        `${endpoint}?access_raw_diffs=true`,
+        {
+          silent: true,
+        }
+      );
+      if (Array.isArray(raw?.changes) && raw.changes.length >= storedChanges.length) {
+        return { changes: raw.changes, truncated: raw.overflow === true };
+      }
+    } catch {
+      // Raw retrieval is optional; the stored changes are still usable.
+    }
+
+    return { changes: storedChanges, truncated: true };
   }
 
   /**
-   * Returns all commits included in a merge request (up to 100).
+   * Returns all commits included in a merge request.
    */
   async getMergeRequestCommits(projectPath: string, mrIid: number): Promise<GitLabCommit[]> {
     const ep = encodeProject(projectPath);
-    return this.http.get<GitLabCommit[]>(
-      `/api/v4/projects/${ep}/merge_requests/${mrIid}/commits?per_page=100`
-    );
+    const commits: GitLabCommit[] = [];
+    for (let page = 1;; page++) {
+      const result = await this.http.get<GitLabCommit[]>(
+        `/api/v4/projects/${ep}/merge_requests/${mrIid}/commits?per_page=100&page=${page}`
+      );
+      commits.push(...result);
+      if (result.length < 100) return commits;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -395,9 +423,16 @@ export class GitLabClient {
    */
   async listDiscussions(projectPath: string, mrIid: number): Promise<GitLabDiscussion[]> {
     const ep = encodeProject(projectPath);
-    return this.http.get<GitLabDiscussion[]>(
-      `/api/v4/projects/${ep}/merge_requests/${mrIid}/discussions?per_page=100`
-    );
+    const discussions: GitLabDiscussion[] = [];
+    const pageSize = 100;
+
+    for (let page = 1; ; page++) {
+      const result = await this.http.get<GitLabDiscussion[]>(
+        `/api/v4/projects/${ep}/merge_requests/${mrIid}/discussions?per_page=${pageSize}&page=${page}`
+      );
+      discussions.push(...result);
+      if (result.length < pageSize) return discussions;
+    }
   }
 
   /**
@@ -461,6 +496,7 @@ export class GitLabClient {
    * @param line     - The line number to comment on (in the new or old version).
    * @param endLine  - Last line of a multi-line selection. Omit for single-line.
    * @param positionType - Whether `line` refers to the new (`"new"`) or old (`"old"`) file version.
+   * @param source - Original path for a renamed file and original line number for context.
    *
    * @returns The created discussion/note ID.
    */
@@ -471,7 +507,8 @@ export class GitLabClient {
     filePath: string,
     line: number,
     endLine?: number,
-    positionType: "new" | "old" = "new"
+    positionType: "new" | "old" = "new",
+    source?: { oldFilePath?: string; oldLine?: number; expectedRevision?: string }
   ): Promise<string> {
     const ep = encodeProject(projectPath);
     const mr = await this.getMergeRequest(projectPath, mrIid);
@@ -480,20 +517,24 @@ export class GitLabClient {
     if (!diffRefs?.base_sha || !diffRefs.start_sha || !diffRefs.head_sha) {
       throw new Error("Merge request diff refs are missing; cannot create inline comment.");
     }
+    if (source?.expectedRevision && diffRefs.head_sha !== source.expectedRevision) {
+      throw new Error("Merge request revision changed. Run the review again before posting inline comments.");
+    }
 
     const position: Record<string, unknown> = {
       position_type: "text",
       base_sha: diffRefs.base_sha,
       start_sha: diffRefs.start_sha,
       head_sha: diffRefs.head_sha,
+      new_path: filePath,
+      old_path: source?.oldFilePath ?? filePath,
     };
 
     if (positionType === "old") {
-      position.old_path = filePath;
       position.old_line = line;
     } else {
-      position.new_path = filePath;
       position.new_line = line;
+      if (source?.oldLine !== undefined) position.old_line = source.oldLine;
     }
 
     // Multi-line comment: attach a line_range to the position
@@ -625,9 +666,12 @@ export class GitLabClient {
     body: string,
     filePath: string,
     line: number,
-    positionType: "new" | "old" = "new"
+    positionType: "new" | "old" = "new",
+    expectedRevision?: string
   ): Promise<string> {
-    return this.addInlineComment(projectPath, mrIid, body, filePath, line, undefined, positionType);
+    return this.addInlineComment(projectPath, mrIid, body, filePath, line, undefined, positionType, {
+      expectedRevision,
+    });
   }
 }
 

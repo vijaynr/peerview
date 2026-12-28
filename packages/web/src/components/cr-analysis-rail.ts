@@ -1,18 +1,14 @@
-import { LitElement, html } from "lit";
+import { LitElement, html, type TemplateResult } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import { Bot, Sparkles, X } from "lucide";
-import { Badge } from "@mariozechner/mini-lit/dist/Badge.js";
+import { X } from "lucide";
 import { Button } from "@mariozechner/mini-lit/dist/Button.js";
 import type {
-  ProviderId,
-  ProviderRepositoryOption,
   ReviewAgentOption,
   ReviewChatContext,
   ReviewChatHistoryEntry,
   ReviewTarget,
   ReviewWorkflowResult,
 } from "../types.js";
-import { providerLabels } from "../types.js";
 import "./cr-icon.js";
 import "./cr-review-panel.js";
 import "./cr-summary-panel.js";
@@ -22,11 +18,9 @@ type AnalysisTab = "review" | "summary" | "chat";
 
 @customElement("cr-analysis-rail")
 export class CrAnalysisRail extends LitElement {
-  @property() provider: ProviderId = "gitlab";
   @property({ attribute: false }) detailTarget: ReviewTarget | null = null;
   @property() analysisTab: AnalysisTab = "review";
-  @property({ type: Boolean }) open = false;
-  @property({ attribute: false }) selectedRepository: ProviderRepositoryOption | null = null;
+  @property({ attribute: false }) notice: TemplateResult | null = null;
   @property({ type: Boolean }) canRunWorkflows = false;
   @property({ attribute: false }) agentOptions: ReviewAgentOption[] = [];
   @property({ attribute: false }) selectedAgents: string[] = [];
@@ -45,6 +39,10 @@ export class CrAnalysisRail extends LitElement {
 
   override createRenderRoot() { return this; }
 
+  protected override firstUpdated() {
+    this.querySelector("dialog")?.showModal();
+  }
+
   private emit(name: string, detail?: unknown) {
     this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
@@ -55,62 +53,42 @@ export class CrAnalysisRail extends LitElement {
   }
 
   render() {
-    const label = providerLabels[this.provider];
     const detail = this.detailTarget;
 
     return html`
-      <section
-        class="fixed inset-0 z-40 ${this.open ? "pointer-events-auto" : "pointer-events-none"}"
-        aria-hidden=${String(!this.open)}
+      <dialog
+        class="cr-analysis-dialog"
+        aria-labelledby="cr-analysis-title"
+        @close=${() => this.emit("close-analysis-panel")}
+        @click=${(event: MouseEvent) => {
+          if (event.target === event.currentTarget) (event.currentTarget as HTMLDialogElement).close();
+        }}
       >
-        <button
-          type="button"
-          class="absolute inset-0 bg-black/40 transition-opacity duration-200 border-0
-            ${this.open ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"}"
-          ?disabled=${!this.open}
-          aria-label="Close AI Assistant"
-          @click=${() => this.emit("close-analysis-panel")}
-        ></button>
-
-        <aside class="absolute top-0 right-0 h-dvh w-[min(38rem,100vw-1rem)] bg-card border-l border-border
-          flex flex-col overflow-hidden shadow-xl transition-all duration-300
-          ${this.open ? "opacity-100 translate-x-0" : "opacity-0 translate-x-8 pointer-events-none"}">
+        <div class="flex flex-col h-full overflow-hidden">
 
           <header class="flex items-start justify-between gap-3 p-4 border-b border-border">
             <div class="flex flex-col gap-1 min-w-0">
-              <div class="text-xs font-bold uppercase tracking-wider text-primary flex items-center gap-1.5">
-                <cr-icon .icon=${Sparkles} .size=${13}></cr-icon>
-                ${detail ? "Merge request context" : "Assistant ready"}
-              </div>
-              <h2 class="text-lg font-bold text-foreground leading-tight">AI Assistant</h2>
-              <div class="text-sm text-muted-foreground">
-                ${detail
-                  ? `Loaded for ${label} ${detail.provider === "gitlab" ? `!${detail.id}` : `#${detail.id}`} · ${detail.title}`
-                  : this.selectedRepository
-                    ? "Open a review request to review, summarize, or chat with its context."
-                    : `Choose a ${label} repository, then open a review request to start.`}
-              </div>
+              <h2 id="cr-analysis-title" class="text-lg font-bold text-foreground leading-tight">AI Assistant</h2>
+              ${detail ? html`<p class="text-sm text-muted-foreground">${detail.title}</p>` : ""}
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              ${detail
-                ? Badge({ variant: "default", className: "text-xs", children: label })
-                : Badge({ variant: "secondary", className: "text-xs", children: "Standby" })}
               ${Button({ variant: "ghost", size: "icon",
-                onClick: () => this.emit("close-analysis-panel"),
+                onClick: () => this.querySelector("dialog")?.close(),
                 title: "Close AI Assistant",
                 children: html`<cr-icon .icon=${X} .size=${16}></cr-icon>`
               })}
             </div>
           </header>
 
-          <nav class="flex border-b border-border bg-muted/50 px-1">
+          <nav class="flex border-b border-border px-1" aria-label="Assistant views">
             ${(["review", "summary", "chat"] as AnalysisTab[]).map(
               (tab) => html`
                 <button
                   type="button"
+                  aria-pressed=${String(this.analysisTab === tab)}
                   class="px-3 py-2 text-xs font-medium transition-colors
                     ${this.analysisTab === tab
-                      ? "text-foreground bg-card border-b-2 border-primary"
+                      ? "text-foreground border-b-2 border-primary"
                       : "text-muted-foreground hover:text-foreground"}"
                   @click=${() => this.emit("analysis-tab-change", tab)}
                 >${this.formatLabel(tab)}</button>
@@ -122,13 +100,7 @@ export class CrAnalysisRail extends LitElement {
             ${!detail
               ? html`
                   <div class="cr-empty-state" style="min-height:12rem">
-                    <div class="cr-empty-state__icon"><cr-icon .icon=${Bot} .size=${24}></cr-icon></div>
-                    <div class="cr-empty-state__title">AI Assistant</div>
-                    <div class="cr-empty-state__description">
-                      ${this.selectedRepository
-                        ? "Open a review request from the queue to load its context into the assistant."
-                        : `Choose a ${label} repository, then open a review request to start.`}
-                    </div>
+                    <div class="cr-empty-state__title">Open a request to use the assistant</div>
                   </div>
                 `
               : this.analysisTab === "review"
@@ -150,8 +122,9 @@ export class CrAnalysisRail extends LitElement {
                       .canRunWorkflows=${this.canRunWorkflows}
                     ></cr-chat-panel>`}
           </div>
-        </aside>
-      </section>
+          ${this.notice}
+        </div>
+      </dialog>
     `;
   }
 }

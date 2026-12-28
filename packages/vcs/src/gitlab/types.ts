@@ -52,6 +52,7 @@ export type GitLabMrDetails = {
   web_url: string;
   source_branch: string;
   target_branch: string;
+  target_project_id?: number;
   author?: {
     id: number;
     name: string;
@@ -68,6 +69,7 @@ export type GitLabMrDetails = {
   created_at?: string;
   updated_at?: string;
   merged_at?: string;
+  changes_count?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -97,11 +99,14 @@ export type GitLabMrChange = {
   new_file: boolean;
   renamed_file: boolean;
   deleted_file: boolean;
+  collapsed?: boolean;
+  too_large?: boolean;
 };
 
 export type GitLabMrChangesResponse = {
   iid: number;
   changes?: GitLabMrChange[];
+  overflow?: boolean;
 };
 
 export type GitLabCompare = {

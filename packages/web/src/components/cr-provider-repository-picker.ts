@@ -1,6 +1,5 @@
 import { LitElement, html, nothing } from "lit";
 import { ChevronDown, RefreshCw, Search, X } from "lucide";
-import { Badge } from "@mariozechner/mini-lit/dist/Badge.js";
 import type { ProviderId, ProviderRepositoryOption } from "../types.js";
 import "./cr-icon.js";
 
@@ -87,50 +86,9 @@ export class CrProviderRepositoryPicker extends LitElement {
     }
   }
 
-  private formatLabel(value: string) {
-    const normalized = value.replace(/[_-]+/g, " ").trim();
-    if (!normalized) {
-      return "";
-    }
-
-    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
-  }
-
-  private selectedCaption(option: ProviderRepositoryOption | null) {
-    if (!option) {
-      if (this.loading) {
-        return "Loading repositories…";
-      }
-
-      if (this.options.length > 0) {
-        return `${this.options.length} repositories available`;
-      }
-
-      return "Open the selector to search repositories";
-    }
-
-    const meta = [
-      option.visibility
-        ? this.formatLabel(option.visibility)
-        : option.private !== undefined
-          ? option.private
-            ? "Private"
-            : "Public"
-          : "",
-      option.defaultBranch || "",
-    ].filter(Boolean);
-
-    if (meta.length > 0) {
-      return meta.join(" · ");
-    }
-
-    return "Repository selected";
-  }
-
   private emitClear(event: Event) {
     event.stopPropagation();
-    this.open = false;
-    this.query = "";
+    this.closePicker();
     this.dispatchEvent(
       new CustomEvent("repository-clear", {
         bubbles: true,
@@ -175,31 +133,35 @@ export class CrProviderRepositoryPicker extends LitElement {
 
   private handleOptionSelected(option: ProviderRepositoryOption) {
     this.emitSelected(option);
+    this.closePicker();
+  }
+
+  private closePicker() {
     this.open = false;
     this.query = "";
+    this.querySelector<HTMLButtonElement>(".cr-repository-trigger")?.focus();
   }
 
   render() {
     const selected = this.selectedOption;
 
     return html`
-      <div class="relative flex flex-col gap-2">
+      <div class="relative flex flex-col gap-2" @keydown=${(event: KeyboardEvent) => {
+        if (event.key === "Escape" && this.open) {
+          event.stopPropagation();
+          this.closePicker();
+        }
+      }}>
         <div class="flex items-center gap-2">
           <button
             type="button"
-            class="inline-flex min-h-11 flex-1 items-center justify-between gap-3 rounded-[0.55rem] border border-border bg-card/60 px-3 text-left text-sm hover:bg-card hover:border-border/80 transition-colors"
+            class="cr-repository-trigger inline-flex min-w-0 min-h-11 flex-1 items-center justify-between gap-3 rounded-md border border-border bg-background px-3 text-left text-sm hover:border-primary/50"
             @click=${() => this.handleToggle()}
             aria-expanded=${String(this.open)}
-            aria-haspopup="listbox"
+            aria-controls=${this.open ? "cr-repository-options" : nothing}
+            ?disabled=${this.loading}
           >
-            <div class="min-w-0 flex-1">
-              <div class="truncate text-sm font-semibold text-foreground/92">
-                ${selected?.label || this.placeholderLabel}
-              </div>
-              <div class="truncate text-xs text-foreground/50">
-                ${this.selectedCaption(selected)}
-              </div>
-            </div>
+            <span class="truncate">${this.loading ? "Loading repositories…" : selected?.label || this.placeholderLabel}</span>
             <span class="shrink-0 text-foreground/45 transition-transform duration-200 ${this.open ? "rotate-180" : ""}">
               <cr-icon .icon=${ChevronDown} .size=${16}></cr-icon>
             </span>
@@ -230,17 +192,18 @@ export class CrProviderRepositoryPicker extends LitElement {
         </div>
 
         ${this.error
-          ? html`<div class="rounded-[0.55rem] border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive-foreground">${this.error}</div>`
+          ? html`<div role="alert" class="rounded-md border border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-foreground">${this.error}</div>`
           : ""}
 
         ${this.open
           ? html`
-              <div class="bg-popover border border-border rounded-lg p-3 backdrop-blur-md absolute left-0 right-0 top-full z-20 mt-1.5 rounded-[0.75rem] p-3 backdrop-blur-md" style="box-shadow: 0 4px 16px rgba(0,0,0,0.2)">
+              <div id="cr-repository-options" class="bg-popover border border-border rounded-md p-3 absolute left-0 right-0 top-full z-20 mt-1.5 shadow-lg">
                 <label class="input input-sm flex h-10 w-full items-center gap-2 rounded-[0.55rem] border border-border bg-background/60 px-3">
                   <cr-icon .icon=${Search} .size=${14}></cr-icon>
                   <input
                     type="search"
-                    class="grow text-sm bg-transparent outline-none"
+                    class="grow min-w-0 text-sm bg-transparent outline-none"
+                    aria-label="Search repositories"
                     placeholder="Search repositories"
                     .value=${this.query}
                     @input=${(event: Event) => {
@@ -257,24 +220,12 @@ export class CrProviderRepositoryPicker extends LitElement {
                             (option) => html`
                               <button
                                 type="button"
-                                class="flex w-full flex-col gap-1 rounded-[0.55rem] border px-3 py-2.5 text-left transition-colors ${option.id === this.selectedId
-                                  ? "border-primary/35 bg-primary/10"
-                                  : "border-border/60 bg-background/30 hover:border-primary/22 hover:bg-background/60"}"
+                                class="block w-full truncate rounded-md px-2 py-2 text-left text-sm hover:bg-muted ${option.id === this.selectedId ? "bg-muted" : ""}"
+                                aria-current=${String(option.id === this.selectedId)}
+                                title=${option.label}
                                 @click=${() => this.handleOptionSelected(option)}
                               >
-                                <div class="flex items-center justify-between gap-2">
-                                  <span class="truncate text-sm font-semibold text-foreground/92">
-                                    ${option.label}
-                                  </span>
-                                  ${option.visibility || option.private !== undefined
-                                    ? Badge({ variant: "secondary", className: "shrink-0 text-[0.65rem]",
-                                        children: option.visibility ? this.formatLabel(option.visibility) : option.private ? "Private" : "Public"
-                                      })
-                                    : ""}
-                                </div>
-                                <div class="truncate text-xs text-foreground/55">
-                                  ${option.description || option.subtitle || "No extra repository detail"}
-                                </div>
+                                ${option.label}
                               </button>
                             `
                           )}
@@ -282,7 +233,6 @@ export class CrProviderRepositoryPicker extends LitElement {
                       `
                     : html`
                         <div class="cr-empty-state" style="min-height:6rem">
-                          <div class="cr-empty-state__icon"><cr-icon .icon=${Search} .size=${18}></cr-icon></div>
                           <div class="cr-empty-state__description">
                             ${this.options.length === 0
                               ? "No repositories are available for this provider yet."

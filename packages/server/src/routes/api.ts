@@ -8,6 +8,7 @@ import {
   addInlineMergeRequestComment,
   addMergeRequestComment,
   createReview,
+  createReviewBoardClient,
   createReviewRequest,
   deleteGitHubPullRequestComment,
   deleteGitHubReviewComment,
@@ -506,7 +507,7 @@ const operations = [
       {
         method: "GET",
         path: "/api/reviewboard/review-requests/:id/diffs/:diffSetId/files/:fileDiffId",
-        description: "Get file diff data.",
+        description: "Get file diff data or the raw patch with format=patch.",
       },
       {
         method: "POST",
@@ -1029,9 +1030,17 @@ export function createApiRoutes(context: ServerContext): Hono {
         filePath?: string;
         line?: number;
         positionType?: "new" | "old";
+        source?: { oldFilePath?: string; oldLine?: number };
       };
       if (!body.body || !body.filePath || body.line === undefined) {
         return badRequest("Missing inline comment body, filePath, or line.");
+      }
+      if (body.source?.oldLine !== undefined &&
+          (!Number.isSafeInteger(body.source.oldLine) || body.source.oldLine < 1)) {
+        return badRequest("Invalid old line in inline comment position.");
+      }
+      if (body.source?.oldFilePath !== undefined && typeof body.source.oldFilePath !== "string") {
+        return badRequest("Invalid old file path in inline comment position.");
       }
       const { baseUrl, token } = await requireGitLabConfig();
       const projectPath = await resolveGitLabProjectPath({
@@ -1049,7 +1058,8 @@ export function createApiRoutes(context: ServerContext): Hono {
         body.body,
         body.filePath,
         body.line,
-        body.positionType ?? "new"
+        body.positionType ?? "new",
+        body.source
       );
       return c.json({ url });
     } catch (error) {
@@ -1369,18 +1379,21 @@ export function createApiRoutes(context: ServerContext): Hono {
       const { baseUrl, token } = await requireReviewBoardConfig();
       const requestId = parseInteger(c.req.param("id"), "review request id");
       const explicitDiffSetId = c.req.query("diffSetId");
-      const latestDiffSet =
+      const diffSet =
         explicitDiffSetId === undefined
           ? await getLatestDiffSet(baseUrl, token, requestId)
-          : { id: parseInteger(explicitDiffSetId, "diff set id") };
+          : await createReviewBoardClient(baseUrl, token).getDiffSet(
+              requestId,
+              parseInteger(explicitDiffSetId, "diff set id")
+            );
 
-      if (!latestDiffSet) {
+      if (!diffSet) {
         return c.json({ diffSet: null, files: [] });
       }
 
       return c.json({
-        diffSet: latestDiffSet,
-        files: await getFileDiffs(baseUrl, token, requestId, latestDiffSet.id),
+        diffSet,
+        files: await getFileDiffs(baseUrl, token, requestId, diffSet.revision),
       });
     } catch (error) {
       return serverError(error instanceof Error ? error.message : String(error));
@@ -1395,6 +1408,17 @@ export function createApiRoutes(context: ServerContext): Hono {
         const requestId = parseInteger(c.req.param("id"), "review request id");
         const diffSetId = parseInteger(c.req.param("diffSetId"), "diff set id");
         const fileDiffId = parseInteger(c.req.param("fileDiffId"), "file diff id");
+        if (c.req.query("format") === "patch") {
+          const client = createReviewBoardClient(baseUrl, token);
+          const explicitRevision = c.req.query("revision");
+          const revision = explicitRevision === undefined
+            ? (await client.getDiffSet(requestId, diffSetId))?.revision
+            : parseInteger(explicitRevision, "diff revision");
+          if (revision === undefined) {
+            return c.json({ status: "error", message: "Diff set not found." }, 404);
+          }
+          return c.json({ diff: await client.getFilePatch(requestId, revision, fileDiffId) });
+        }
         return c.json(await getFileDiffData(baseUrl, token, requestId, diffSetId, fileDiffId));
       } catch (error) {
         return serverError(error instanceof Error ? error.message : String(error));

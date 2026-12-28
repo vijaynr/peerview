@@ -1,4 +1,6 @@
-import { BrowserView, BrowserWindow } from "electrobun/bun"
+import path from "node:path"
+import { BrowserView, BrowserWindow } from "electrobun/main"
+import { VIEWS_FOLDER } from "electrobun/main/paths"
 import type { ApiRequestParams, ApiResponse, DesktopRPCSchema } from "../shared/rpc-types.js"
 import {
   closeDb,
@@ -55,6 +57,7 @@ function createRpc() {
 }
 
 async function main() {
+  const preload = await Bun.file(path.join(VIEWS_FOLDER, "bridge", "index.js")).text()
   const geometry = loadWindowGeometry()
   const rpc = createRpc()
   const titleBarStyle = process.platform === "darwin" ? "hiddenInset" : "default"
@@ -67,6 +70,8 @@ async function main() {
     title: "PeerView",
     url: server.url,
     titleBarStyle,
+    preload,
+    navigationRules: JSON.stringify([`${new URL(server.url).origin}/*`]),
     frame: {
       width: geometry.width,
       height: geometry.height,

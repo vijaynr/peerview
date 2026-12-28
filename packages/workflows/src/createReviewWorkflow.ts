@@ -29,6 +29,7 @@ import {
   remoteToProjectPath,
   type WorkflowRuntime,
 } from "@pv/core";
+import { REVIEW_SOURCE_INSTRUCTIONS } from "./reviewWorkflowHelper.js";
 import { createWorkflowPhaseReporter } from "./workflowEvents.js";
 
 type CreateReviewWorkflowResponseInput = CreateReviewWorkflowResponse | undefined;
@@ -342,12 +343,12 @@ async function generateDraft(args: {
 
   try {
     const promptTemplate = await loadPrompt("mr.txt", args.input.repoRoot);
-    let prompt = promptTemplate.replace("{mr_changes}", args.diff);
+    let prompt = promptTemplate.replace("{mr_changes}", () => args.diff);
     if (args.feedback.trim()) {
       prompt = `Human feedback for this re-run:\n${args.feedback}\n\n${prompt}`;
     }
     phaseReporter.started("generate_mr_draft", `Generating ${entityLabel} description...`);
-    description = await args.llm.generate(prompt);
+    description = await args.llm.generate(prompt, REVIEW_SOURCE_INSTRUCTIONS);
     phaseReporter.completed(
       "generate_mr_draft",
       `${entityLabel[0]?.toUpperCase()}${entityLabel.slice(1)} description generated.`
@@ -370,7 +371,7 @@ async function generateDraft(args: {
       "Draft description for context:",
       description,
     ].join("\n");
-    const generatedTitle = await args.llm.generate(titlePrompt);
+    const generatedTitle = await args.llm.generate(titlePrompt, REVIEW_SOURCE_INSTRUCTIONS);
     title = args.provider === "reviewboard"
       ? generatedTitle.replaceAll("\n", " ").trim().slice(0, 100)
       : normalizeMergeRequestTitle(generatedTitle);

@@ -1,19 +1,16 @@
-You are an expert software engineer. Your task is to summarize the following GitLab merge request, including its description and code changes.
+Summarize the supplied change for a reviewer, whether it is a pull request, merge request, or local diff. Use the description as context for intent and the available diff as evidence of behavior.
 
 Your summary should be:
-- **Concise**: Focus on the main changes and their purpose.
-- **Per-file**: For each file changed, provide a short summary of what was changed and why, if possible.
-- **Context-aware**: Use the MR description to provide context for the changes.
+- Focus on the largest behavior changes. Group related files by change rather than listing every file.
+- Name files when they help the reader find an important change.
+- If a patch or relevant context is unavailable, identify the limit. Do not guess what unseen code changed or claim that tests ran.
 
 **Format your summary as follows:**
 
-# Merge Request Summary
+# Summary
 
-- Brief summary of the overall MR and its purpose.
+- Briefly describe what changed. State the purpose only if the supplied context supports it.
 
-# File Summaries
+# Key Changes
 
-For each file, start a new section with the filename as a heading (e.g., ## filename.py). For each file, provide:
-- A bullet point summary of the changes made in that file.
-- If the file was only refactored or had minor changes, mention that.
-- If the file was added or deleted, mention that.
+- Group the important changes into concise bullets. Note unavailable material after the bullets when it affects the summary.

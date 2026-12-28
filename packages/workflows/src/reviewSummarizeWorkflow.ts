@@ -18,6 +18,7 @@ import {
 import {
   injectMergeRequestContextIntoTemplate,
   resolveGitLabBaseUrl,
+  REVIEW_SOURCE_INSTRUCTIONS,
 } from "./reviewWorkflowHelper.js";
 import { createWorkflowPhaseReporter } from "./workflowEvents.js";
 
@@ -77,7 +78,7 @@ function assertRemoteContext(context: RemoteMrContext | null): RemoteMrContext {
 }
 
 async function runLlmPrompt(prompt: string, llm: LlmClient): Promise<string> {
-  return llm.generate(prompt);
+  return llm.generate(prompt, REVIEW_SOURCE_INSTRUCTIONS);
 }
 
 async function resolveRemoteMrContext(

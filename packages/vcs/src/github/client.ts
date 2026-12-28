@@ -280,19 +280,37 @@ export class GitHubClient {
   }
 
   /**
-   * Returns the list of files changed in a pull request.
+   * Returns files changed in a pull request, up to GitHub's 3,000-file limit.
    */
   async getPullRequestFiles(repoPath: string, prNumber: number): Promise<GitHubPrFile[]> {
-    return this.http.get<GitHubPrFile[]>(`/repos/${repoPath}/pulls/${prNumber}/files?per_page=100`);
+    const files: GitHubPrFile[] = [];
+    const pageSize = 100;
+    const maxPages = 3_000 / pageSize;
+
+    for (let page = 1; page <= maxPages; page++) {
+      const result = await this.http.get<GitHubPrFile[]>(
+        `/repos/${repoPath}/pulls/${prNumber}/files?per_page=${pageSize}&page=${page}`
+      );
+      files.push(...result);
+      if (result.length < pageSize) break;
+    }
+
+    return files;
   }
 
   /**
-   * Returns all commits included in a pull request.
+   * Returns commits included in a pull request, up to GitHub's 250-commit limit.
    */
   async getPullRequestCommits(repoPath: string, prNumber: number): Promise<GitHubCommit[]> {
-    return this.http.get<GitHubCommit[]>(
-      `/repos/${repoPath}/pulls/${prNumber}/commits?per_page=100`
-    );
+    const commits: GitHubCommit[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const result = await this.http.get<GitHubCommit[]>(
+        `/repos/${repoPath}/pulls/${prNumber}/commits?per_page=100&page=${page}`
+      );
+      commits.push(...result);
+      if (result.length < 100) break;
+    }
+    return commits.slice(0, 250);
   }
 
   // -------------------------------------------------------------------------
@@ -351,8 +369,8 @@ export class GitHubClient {
    * Returns all general (non-review) comments on a pull request.
    */
   async listIssueComments(repoPath: string, prNumber: number): Promise<GitHubIssueComment[]> {
-    return this.http.get<GitHubIssueComment[]>(
-      `/repos/${repoPath}/issues/${prNumber}/comments?per_page=100`
+    return this.listCommentPages<GitHubIssueComment>(
+      `/repos/${repoPath}/issues/${prNumber}/comments`
     );
   }
 
@@ -392,8 +410,8 @@ export class GitHubClient {
    * Returns all inline review comments on a pull request.
    */
   async listReviewComments(repoPath: string, prNumber: number): Promise<GitHubInlineComment[]> {
-    const raw = await this.http.get<GitHubReviewComment[]>(
-      `/repos/${repoPath}/pulls/${prNumber}/comments?per_page=100`
+    const raw = await this.listCommentPages<GitHubReviewComment>(
+      `/repos/${repoPath}/pulls/${prNumber}/comments`
     );
     return raw.map((c) => ({
       id: c.id,
@@ -409,6 +427,17 @@ export class GitHubClient {
       updatedAt: c.updated_at,
       inReplyToId: c.in_reply_to_id,
     }));
+  }
+
+  private async listCommentPages<T>(endpoint: string): Promise<T[]> {
+    const comments: T[] = [];
+    const pageSize = 100;
+
+    for (let page = 1; ; page++) {
+      const result = await this.http.get<T[]>(`${endpoint}?per_page=${pageSize}&page=${page}`);
+      comments.push(...result);
+      if (result.length < pageSize) return comments;
+    }
   }
 
   /**
@@ -428,9 +457,13 @@ export class GitHubClient {
     filePath: string,
     line: number,
     endLine?: number,
-    side: "LEFT" | "RIGHT" = "RIGHT"
+    side: "LEFT" | "RIGHT" = "RIGHT",
+    expectedRevision?: string
   ): Promise<string> {
     const pr = await this.getPullRequest(repoPath, prNumber);
+    if (expectedRevision && pr.head.sha !== expectedRevision) {
+      throw new Error("Pull request revision changed. Run the review again before posting inline comments.");
+    }
 
     const payload: Record<string, unknown> = {
       body,

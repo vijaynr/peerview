@@ -25,6 +25,7 @@ mock.module("../packages/core/src/utils/paths.js", () => ({
 const {
   DEFAULT_REVIEW_AGENT_NAME,
   listBundledReviewAgentNames,
+  loadPrompt,
   loadReviewAgentPrompt,
   normalizeReviewAgentNames,
 } = await import("../packages/core/src/utils/promptsManager.js");
@@ -53,6 +54,13 @@ describe("review agent prompts", () => {
 
     const prompt = await loadReviewAgentPrompt("security", tempRoot);
     expect(prompt).toBe("custom security prompt");
+  });
+
+  it("loads and supports overriding the critic separately from selectable agents", async () => {
+    expect(await loadPrompt("review-critic.txt", tempRoot)).toContain("You are the critic");
+    await fs.writeFile(path.join(promptsDir, "review-critic.txt"), "custom critic prompt", "utf-8");
+    expect(await loadPrompt("review-critic.txt", tempRoot)).toBe("custom critic prompt");
+    expect(listBundledReviewAgentNames()).not.toContain("critic");
   });
 
   it("normalizes and defaults review agent names", () => {

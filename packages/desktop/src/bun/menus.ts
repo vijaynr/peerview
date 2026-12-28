@@ -1,4 +1,4 @@
-import { ApplicationMenu } from "electrobun/bun"
+import { ApplicationMenu } from "electrobun/main"
 
 export function createApplicationMenu() {
   ApplicationMenu.setApplicationMenu([

@@ -5,24 +5,24 @@
   "type": "module",
   "dependencies": {
     "@mariozechner/mini-lit": "^0.2.1",
-    "diff2html": "^3.4.56",
-    "hono": "^4.13.8",
+    "hono": "^5.0.5",
     "lit": "^3.3.3",
-    "lucide": "^1.47.0",
-    "simple-icons": "^16.33.0"
+    "lucide": "^1.96.0",
+    "simple-icons": "^16.41.0"
   },
   "exports": {
     ".": "./src/index.ts"
   },
   "devDependencies": {
-    "@fontsource/inter": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
-    "@tailwindcss/vite": "^4.3.3",
-    "@vitejs/devtools": "^0.7.1",
-    "@vitejs/devtools-oxc": "0.7.5",
-    "@vitejs/devtools-rolldown": "0.7.5",
-    "@vitejs/devtools-vite": "0.7.5",
-    "@vitejs/devtools-vitest": "0.7.5",
-    "tailwindcss": "^4.3.3"
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource/ibm-plex-mono": "^6.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/devtools": "^0.9.2",
+    "@vitejs/devtools-oxc": "0.9.2",
+    "@vitejs/devtools-rolldown": "0.9.2",
+    "@vitejs/devtools-vite": "0.9.2",
+    "@vitejs/devtools-vite-task": "0.9.2",
+    "@vitejs/devtools-vitest": "0.9.2",
+    "tailwindcss": "^4.3.5"
   }
 }

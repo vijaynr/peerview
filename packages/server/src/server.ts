@@ -143,6 +143,7 @@ export async function startServer(port = 3000, options?: ServerOptions): Promise
   };
 
   const app = await createServerApp(context);
+  const hostname = context.desktop ? "127.0.0.1" : undefined;
 
   let bunServer: Bun.Server<undefined>;
 
@@ -150,6 +151,7 @@ export async function startServer(port = 3000, options?: ServerOptions): Promise
     try {
       bunServer = Bun.serve({
         port,
+        hostname,
         fetch: app.fetch,
         tls: createTlsOptions(sslCertPath, sslKeyPath, sslCaPath),
       });
@@ -159,12 +161,14 @@ export async function startServer(port = 3000, options?: ServerOptions): Promise
       console.error(`[SERVER] SSL Error: ${err instanceof Error ? err.message : String(err)}`);
       bunServer = Bun.serve({
         port,
+        hostname,
         fetch: app.fetch,
       });
     }
   } else {
     bunServer = Bun.serve({
       port,
+      hostname,
       fetch: app.fetch,
     });
   }

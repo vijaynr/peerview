@@ -1,8 +1,6 @@
 import { LitElement, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import {
-  BrainCircuit,
-  GitBranch,
   LayoutDashboard,
   Menu,
   PanelLeftClose,
@@ -10,13 +8,7 @@ import {
   Settings2,
   X,
 } from "lucide";
-import {
-  providerLabels,
-  providerOrder,
-  type DashboardData,
-  type DashboardSection,
-  type UITheme,
-} from "../types.js";
+import { providerLabels, providerOrder, type DashboardSection, type UITheme } from "../types.js";
 import "./cr-icon.js";
 import "./cr-provider-icon.js";
 import "./cr-theme-toggle.js";
@@ -24,10 +16,6 @@ import "./cr-theme-toggle.js";
 @customElement("cr-sidebar-nav")
 export class CrSidebarNav extends LitElement {
   @property() activeSection: DashboardSection = "overview";
-  @property({ attribute: false }) dashboard: DashboardData | null = null;
-  @property({ type: Number }) selectedAgentCount = 0;
-  @property() repositoryLabel = "";
-  @property({ type: Boolean }) isLoading = false;
   @property() uiTheme: UITheme = "dark";
   @property({ type: Boolean }) collapsed = false;
   @property({ type: Boolean }) mobileOpen = false;
@@ -50,8 +38,10 @@ export class CrSidebarNav extends LitElement {
     this.dispatchEvent(new CustomEvent("sidebar-toggle", { bubbles: true, composed: true }));
   }
 
-  private toggleMobileMenu() {
-    this.mobileOpen = !this.mobileOpen;
+  private async toggleMobileMenu(open: boolean) {
+    this.mobileOpen = open;
+    await this.updateComplete;
+    this.querySelector<HTMLButtonElement>(open ? ".cr-mobile-menu-close" : ".cr-mobile-menu-button")?.focus();
   }
 
   private renderNavLink(section: DashboardSection, label: string) {
@@ -64,12 +54,13 @@ export class CrSidebarNav extends LitElement {
         class="cr-sidebar-link flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors
           ${
             isActive
-              ? "bg-primary/10 text-foreground font-semibold"
+              ? "bg-muted text-foreground"
               : "text-muted-foreground hover:bg-muted hover:text-foreground"
           }"
-        @click=${(e: Event) => {
+        @click=${(e: MouseEvent) => {
+          if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
           e.preventDefault();
-          this.mobileOpen = false;
+          if (this.mobileOpen) void this.toggleMobileMenu(false);
           this.emitSectionChange(section);
         }}
         aria-current=${isActive ? "page" : "false"}
@@ -92,14 +83,10 @@ export class CrSidebarNav extends LitElement {
   }
 
   render() {
-    const configuredProviders = providerOrder.filter(
-      (p) => this.dashboard?.providers?.[p]?.configured
-    ).length;
-
     const logo = html`
       <div class="flex items-center justify-between w-full gap-2">
         <div class="flex items-center gap-2.5 min-w-0">
-          <span class="px-2 cr-sidebar-label font-semibold text-lg tracking-tight text-sidebar-foreground">PeerView</span>
+          <span class="px-2 cr-sidebar-label cr-wordmark text-sidebar-foreground">PeerView</span>
         </div>
         <button
           type="button"
@@ -114,59 +101,42 @@ export class CrSidebarNav extends LitElement {
     `;
 
     const content = html`
-      <nav class="flex flex-col gap-1 -mx-1 -mt-2" aria-label="Main navigation">
+      <nav class="flex flex-col gap-1 -mx-1" aria-label="Main navigation">
         ${this.renderNavLink("overview", "Overview")}
         ${providerOrder.map((p) => this.renderNavLink(p, providerLabels[p]))}
-        ${this.renderNavLink("settings", "Settings")}
+        <div class="mt-3 border-t border-sidebar-border pt-2">${this.renderNavLink("settings", "Settings")}</div>
       </nav>
-
-      <div class="cr-sidebar-meta flex flex-col gap-1.5 -mx-1 mt-3 pt-3 border-t border-sidebar-border">
-        <div class="flex items-center gap-2 px-2.5 text-xs text-muted-foreground" title="${configuredProviders}/3 providers configured">
-          <cr-icon .icon=${LayoutDashboard} .size=${12}></cr-icon>
-          <span class="cr-sidebar-label">${configuredProviders}/3 providers</span>
-          <span class="cr-sidebar-count">${configuredProviders}/3</span>
-        </div>
-        <div class="flex items-center gap-2 px-2.5 text-xs text-muted-foreground" title="${this.selectedAgentCount || 1} active agents">
-          <cr-icon .icon=${BrainCircuit} .size=${12}></cr-icon>
-          <span class="cr-sidebar-label">${this.selectedAgentCount || 1} agents</span>
-          <span class="cr-sidebar-count">${this.selectedAgentCount || 1}</span>
-        </div>
-        ${
-          this.repositoryLabel
-            ? html`
-              <div class="flex items-center gap-2 px-2.5 text-xs text-muted-foreground font-mono truncate" title=${this.repositoryLabel}>
-                <cr-icon .icon=${GitBranch} .size=${12}></cr-icon>
-                <span class="cr-sidebar-label truncate">${this.repositoryLabel}</span>
-              </div>
-            `
-            : ""
-        }
-      </div>
     `;
 
     return html`
       <button
         type="button"
-        class="cr-mobile-menu-button lg:hidden"
-        @click=${this.toggleMobileMenu}
+        class="cr-mobile-menu-button inline-flex lg:hidden ${this.mobileOpen ? "invisible" : ""}"
+        @click=${() => void this.toggleMobileMenu(true)}
         aria-label="Open navigation"
+        aria-controls="cr-app-navigation"
+        aria-expanded=${this.mobileOpen ? "true" : "false"}
       >
         <cr-icon .icon=${Menu} .size=${18}></cr-icon>
       </button>
       <div
         class="cr-mobile-menu-backdrop lg:hidden ${this.mobileOpen ? "" : "hidden"}"
-        @click=${this.toggleMobileMenu}
+        @click=${() => void this.toggleMobileMenu(false)}
       ></div>
       <aside
         class="cr-app-sidebar ${this.collapsed ? "cr-app-sidebar--collapsed" : ""} ${this.mobileOpen ? "cr-app-sidebar--mobile-open" : ""}"
+        id="cr-app-navigation"
         aria-label="PeerView navigation"
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Escape" && this.mobileOpen) void this.toggleMobileMenu(false);
+        }}
       >
         <div class="flex flex-col h-full">
           <div class="p-4">${logo}</div>
           <button
             type="button"
-            class="cr-mobile-menu-close lg:hidden"
-            @click=${this.toggleMobileMenu}
+            class="cr-mobile-menu-close inline-flex lg:hidden"
+            @click=${() => void this.toggleMobileMenu(false)}
             aria-label="Close navigation"
           >
             <cr-icon .icon=${X} .size=${18}></cr-icon>

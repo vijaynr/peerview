@@ -1,116 +1,30 @@
 import type { GitLabInlineComment } from "@pv/core";
 import type { DiffHunk } from "./diffUtils.js";
 
-function normalizeSnippet(text: string): string {
-  return text.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-function pickNearestLine(
-  preferredLine: number | null,
-  changedLines: { new: number[]; old: number[] },
-  preferredType: "new" | "old" | null
-): [number, "new" | "old"] {
-  const pick = (lines: number[], type: "new" | "old"): [number, "new" | "old"] => {
-    if (lines.length === 0) {
-      return [1, "new"];
-    }
-    if (preferredLine === null) {
-      return [lines[0], type];
-    }
-    const nearest = [...lines].sort(
-      (a, b) => Math.abs(a - preferredLine) - Math.abs(b - preferredLine)
-    )[0];
-    return [nearest, type];
-  };
-
-  if (preferredType === "old" && changedLines.old.length > 0) {
-    return pick(changedLines.old, "old");
-  }
-  if (preferredType === "new" && changedLines.new.length > 0) {
-    return pick(changedLines.new, "new");
-  }
-  if (changedLines.new.length > 0) {
-    return pick(changedLines.new, "new");
-  }
-  if (changedLines.old.length > 0) {
-    return pick(changedLines.old, "old");
-  }
-  return [1, "new"];
-}
-
 export function resolveInlinePosition(
   preferredLine: unknown,
   preferredType: unknown,
   evidenceSnippet: unknown,
   diffHunks: DiffHunk[]
 ): [number, "new" | "old"] | null {
-  const changedLines = { new: [] as number[], old: [] as number[] };
+  if (typeof evidenceSnippet !== "string" || !evidenceSnippet.trim()) return null;
+  const needle = evidenceSnippet.trim();
+  const side = preferredType === "new" || preferredType === "old" ? preferredType : null;
+  const matches = new Map<string, [number, "new" | "old"]>();
+
   for (const hunk of diffHunks) {
-    changedLines.new.push(...hunk.newChangedLines);
-    changedLines.old.push(...hunk.oldChangedLines);
-  }
-
-  const normalizedPreferredLine =
-    typeof preferredLine === "number" && Number.isInteger(preferredLine) && preferredLine > 0
-      ? preferredLine
-      : null;
-  const normalizedType =
-    preferredType === "new" || preferredType === "old" ? (preferredType as "new" | "old") : null;
-
-  if (normalizedPreferredLine !== null) {
-    if (
-      (normalizedType === null || normalizedType === "new") &&
-      changedLines.new.includes(normalizedPreferredLine)
-    ) {
-      return [normalizedPreferredLine, "new"];
-    }
-    if (
-      (normalizedType === null || normalizedType === "old") &&
-      changedLines.old.includes(normalizedPreferredLine)
-    ) {
-      return [normalizedPreferredLine, "old"];
-    }
-  }
-
-  if (typeof evidenceSnippet === "string" && evidenceSnippet.trim()) {
-    const needle = normalizeSnippet(evidenceSnippet);
-    const matches = new Set<string>();
-    const matchedRows: Array<[number, "new" | "old"]> = [];
-
-    for (const hunk of diffHunks) {
-      for (const row of hunk.lines) {
-        if (row.kind !== "new" && row.kind !== "old") {
-          continue;
-        }
-        if (normalizedType && row.kind !== normalizedType) {
-          continue;
-        }
-        if (normalizeSnippet(row.content).includes(needle)) {
-          matches.add(`${row.line}:${row.kind}`);
-          matchedRows.push([row.line, row.kind]);
+    for (const row of hunk.lines) {
+      if ((row.kind === "new" || row.kind === "old") && (!side || row.kind === side)) {
+        if (row.content.includes(needle)) {
+          matches.set(`${row.kind}:${row.line}`, [row.line, row.kind]);
         }
       }
     }
-
-    if (matches.size === 1) {
-      return matchedRows[0];
-    }
-    if (matches.size > 1 && normalizedPreferredLine !== null) {
-      return [...matchedRows].sort(
-        (a, b) =>
-          Math.abs(a[0] - normalizedPreferredLine) - Math.abs(b[0] - normalizedPreferredLine)
-      )[0];
-    }
-    if (matches.size > 1) {
-      return null;
-    }
   }
 
-  if (changedLines.new.length > 0 || changedLines.old.length > 0) {
-    return pickNearestLine(normalizedPreferredLine, changedLines, normalizedType);
-  }
-
-  return null;
+  const exact = [...matches.values()].filter(([line]) => line === preferredLine);
+  if (exact.length === 1) return exact[0];
+  return matches.size === 1 ? (matches.values().next().value ?? null) : null;
 }
 
 export function buildInlineReviewPrompt(args: {
@@ -128,14 +42,15 @@ export function buildInlineReviewPrompt(args: {
     body: c.body,
   }));
   const sections = [
-    "You are reviewing one file from a merge request.",
-    "Return ONLY valid JSON in this format:",
-    '{"findings":[{"should_comment": true|false, "severity":"Critical|High|Medium|Low", "summary": "string", "suggested_fix": "string|null", "line": number|null, "position_type":"new|old|null", "evidence_snippet":"string|null"}]}',
+    "Review one file from the supplied change.",
+    "Return only valid JSON, shaped like this example:",
+    '{"findings":[{"should_comment":true,"severity":"Medium","summary":"Describe the concrete failure scenario and impact.","suggested_fix":"Suggest a practical fix.","line":12,"position_type":"new","evidence_snippet":"exact code from the changed line"}]}',
     "",
     "Rules:",
     "- Return one finding object per distinct issue in this file.",
     "- If no issues, return an empty list for findings.",
     "- should_comment=true only for actionable issues.",
+    "- severity must be Critical, High, Medium, or Low. position_type must be new, old, or null. suggested_fix and evidence_snippet must be strings or null; line must be a positive integer or null.",
     "- Only report a bug or regression caused by this change; do not report pre-existing issues, hypothetical risks, or preferences.",
     "- Every finding must be supported by the diff and its direct context. If key behavior is uncertain, omit the finding rather than speculate.",
     "- Do not flag missing tests by itself unless the changed code demonstrates a concrete, untested failure risk.",
@@ -152,7 +67,7 @@ export function buildInlineReviewPrompt(args: {
   ];
 
   if (args.guidelines) {
-    sections.push("Repository specific guidelines (PRIORITIZE THESE):");
+    sections.push("Repository conventions (source material):");
     sections.push(args.guidelines);
     sections.push("");
   }

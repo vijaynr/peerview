@@ -1,384 +1,200 @@
-import { LitElement, html, nothing } from "lit";
-import { customElement, property } from "lit/decorators.js";
-import { ArrowUpRight, Check, Pencil, Reply, Trash2, X } from "lucide";
-import { Button } from "@mariozechner/mini-lit/dist/Button.js";
+import { LitElement, html, nothing, type PropertyValues } from "lit";
+import { customElement, property, state } from "lit/decorators.js";
+import { guard } from "lit/directives/guard.js";
+import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
+import { ArrowUpRight, Pencil, Trash2 } from "lucide";
 import type { ReviewDiscussionMessage, ReviewDiscussionThread } from "../types.js";
 import { renderMarkdown } from "./render-markdown.js";
 import "./cr-icon.js";
 
+const REPLY_PAGE = 16;
+const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+function dateLabel(value: string) {
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? dates.format(date) : value;
+}
+
 @customElement("cr-discussion-thread")
 export class CrDiscussionThread extends LitElement {
   @property({ attribute: false }) thread!: ReviewDiscussionThread;
-  @property() replyingToThreadId = "";
+  @property({ type: Boolean }) replying = false;
   @property() discussionReplyDraft = "";
   @property({ type: Boolean }) postingReply = false;
   @property() editingMessageId = "";
   @property() editingDraft = "";
   @property({ type: Boolean }) savingEdit = false;
   @property() deletingMessageId = "";
-  @property({ type: Boolean }) allowMessageMutations = true;
+  @property({ type: Boolean }) deletingComment = false;
+  @property() searchTerm = "";
 
-  override createRenderRoot() {
-    return this;
+  @state() private pageFromEnd = 0;
+  private inline: ReviewDiscussionMessage["inline"];
+  private matchId = "";
+  private postingHere = false;
+  private scrollToReply = false;
+
+  override createRenderRoot() { return this; }
+
+  protected override willUpdate(changed: PropertyValues<this>) {
+    if (changed.has("thread")) this.inline = this.thread.messages.find((message) => message.inline)?.inline;
+    const switched = changed.has("thread") && changed.get("thread")?.id !== this.thread.id;
+    if (switched) this.postingHere = false;
+    if (changed.has("searchTerm") || switched) {
+      const index = this.searchTerm ? this.thread.messages.findIndex((message) =>
+        message.body.toLowerCase().includes(this.searchTerm) || message.author?.toLowerCase().includes(this.searchTerm)) : -1;
+      this.matchId = index < 0 ? "" : this.thread.messages[index].id;
+      this.pageFromEnd = index > 0 ? Math.floor((this.thread.messages.length - 1 - index) / REPLY_PAGE) : 0;
+    }
+    if (this.postingReply && this.replying) this.postingHere = true;
+    if (changed.get("postingReply") && !this.postingReply && this.postingHere) {
+      if (!this.replying) {
+        this.pageFromEnd = 0;
+        this.scrollToReply = true;
+      }
+      this.postingHere = false;
+    }
+    this.pageFromEnd = Math.min(this.pageFromEnd, Math.max(0, Math.ceil((this.thread.messages.length - 1) / REPLY_PAGE) - 1));
   }
 
-  private get isReplying() {
-    return this.replyingToThreadId === this.thread.id;
-  }
-
-  private discussionLocationLabel(
-    inline?: ReviewDiscussionMessage["inline"]
-  ) {
-    if (!inline?.filePath) return "";
-    const start = inline.line ? `:${inline.line}` : "";
-    const end =
-      inline.endLine && inline.endLine !== inline.line
-        ? `-${inline.endLine}`
-        : "";
-    return `${inline.filePath}${start}${end}`;
-  }
-
-  private threadTimestamp() {
-    const msgs = this.thread.messages;
-    const latest = msgs[msgs.length - 1];
-    return (
-      latest?.updatedAt ||
-      latest?.createdAt ||
-      msgs[0]?.createdAt ||
-      ""
-    );
+  protected override updated(changed: PropertyValues<this>) {
+    if (this.scrollToReply) {
+      const feed = this.querySelector<HTMLElement>(".cr-thread-messages");
+      if (feed) feed.scrollTop = feed.scrollHeight;
+      this.scrollToReply = false;
+    }
+    if (changed.has("searchTerm") || (changed.has("thread") && changed.get("thread")?.id !== this.thread.id)) {
+      const feed = this.querySelector<HTMLElement>(".cr-thread-messages");
+      const match = feed?.querySelector<HTMLElement>('[data-search-match="true"]');
+      if (feed) feed.scrollTop = match ? match.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop : 0;
+    }
+    if ((changed.has("editingMessageId") && this.editingMessageId) || (changed.has("replying") && this.replying)) {
+      this.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+    } else if ((changed.has("editingMessageId") && changed.get("editingMessageId")) ||
+               (changed.has("replying") && changed.get("replying"))) {
+      if (document.activeElement === document.body) {
+        this.querySelector<HTMLElement>(".cr-thread-reply-button, .cr-thread-messages")?.focus({ preventScroll: true });
+      }
+    }
   }
 
   private emit(name: string, detail?: unknown) {
-    this.dispatchEvent(
-      new CustomEvent(name, { detail, bubbles: true, composed: true })
-    );
+    this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
 
-  private formatRelativeTime(value: string) {
-    const timestamp = Date.parse(value);
-    if (Number.isNaN(timestamp)) {
-      return value;
-    }
-
-    const diffMs = timestamp - Date.now();
-    const absMs = Math.abs(diffMs);
-    const minute = 60 * 1000;
-    const hour = 60 * minute;
-    const day = 24 * hour;
-    const week = 7 * day;
-    const month = 30 * day;
-    const year = 365 * day;
-    const formatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-
-    if (absMs < minute) {
-      return "just now";
-    }
-    if (absMs < hour) {
-      return formatter.format(Math.round(diffMs / minute), "minute");
-    }
-    if (absMs < day) {
-      return formatter.format(Math.round(diffMs / hour), "hour");
-    }
-    if (absMs < week) {
-      return formatter.format(Math.round(diffMs / day), "day");
-    }
-    if (absMs < month) {
-      return formatter.format(Math.round(diffMs / week), "week");
-    }
-    if (absMs < year) {
-      return formatter.format(Math.round(diffMs / month), "month");
-    }
-
-    return formatter.format(Math.round(diffMs / year), "year");
+  private async changePage(page: number) {
+    this.pageFromEnd = page;
+    await this.updateComplete;
+    this.querySelector<HTMLElement>(".cr-thread-page")?.focus();
   }
 
-  render() {
-    const thread = this.thread;
-    const replying = this.isReplying;
-    const rootMessage = thread.messages[0];
-    const rootEditing = rootMessage
-      ? this.editingMessageId === rootMessage.id
-      : false;
-    const starter = thread.messages[0]?.author || "Reviewer";
-    const lastUpdated = this.threadTimestamp();
-    const location = this.discussionLocationLabel(
-      thread.messages.find((m) => m.inline)?.inline
-    );
-    const relativeUpdated = lastUpdated
-      ? `Updated ${this.formatRelativeTime(lastUpdated)}`
-      : "";
-    const metaItems = [
-      { label: starter, kind: "default" },
-      relativeUpdated ? { label: relativeUpdated, kind: "default" } : null,
-      location ? { label: location, kind: "location" } : null,
-      thread.resolved ? { label: "Resolved", kind: "default" } : null,
-    ].filter((item): item is { label: string; kind: "default" | "location" } => item !== null);
-
+  private renderEditor(message?: ReviewDiscussionMessage) {
+    const saving = message ? this.savingEdit : this.postingReply;
+    const draft = message ? this.editingDraft : this.discussionReplyDraft;
+    const cancel = message ? "cancel-edit-discussion-message" : "cancel-reply";
+    const target = message ? { threadId: this.thread.id, messageId: message.id } : undefined;
     return html`
-      <section class="cr-discussion-thread">
-        <div class="cr-discussion-thread__header">
-          <div class="min-w-0">
-            <div class="cr-discussion-thread__meta">
-              ${metaItems.map((item, index) => html`
-                <span
-                  class=${item.kind === "location"
-                    ? "cr-discussion-thread__meta-item cr-discussion-thread__location"
-                    : "cr-discussion-thread__meta-item"}
-                  data-first=${index === 0 ? "true" : "false"}
-                >
-                  ${item.label}
-                </span>
-              `)}
-            </div>
-          </div>
-          <div class="cr-discussion-thread__actions">
-            ${thread.messages[0]?.url
-              ? html`
-                  <a
-                    class="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
-                    href=${thread.messages[0].url}
-                    target="_blank"
-                    rel="noreferrer"
-                    ><cr-icon .icon=${ArrowUpRight} .size=${12}></cr-icon>Open</a
-                  >
-                `
-              : ""}
-            ${thread.replyable
-              ? html`
-                  <button
-                    class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${replying
-                      ? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
-                      : "border-border text-foreground hover:bg-muted"}"
-                    type="button"
-                    @click=${() => {
-                      if (replying) {
-                        this.emit("cancel-reply");
-                      } else {
-                        this.emit("start-reply", thread);
-                      }
-                    }}
-                  >
-                    <cr-icon .icon=${replying ? X : Reply} .size=${12}></cr-icon>
-                    ${replying ? "Close reply" : "Reply"}
-                  </button>
-                `
-              : ""}
-            ${this.allowMessageMutations && rootMessage && !rootEditing
-              ? this.renderMessageActions(thread, rootMessage)
-              : nothing}
-          </div>
+      <form class="cr-thread-editor" @submit=${(event: SubmitEvent) => {
+        event.preventDefault();
+        if (saving || !draft.trim()) return;
+        if (message) {
+          this.emit("save-discussion-message-edit", { threadId: this.thread.id, messageId: message.id, body: draft.trim() });
+        } else {
+          this.emit("post-discussion-reply", {
+            threadId: this.thread.id, replyTargetId: this.thread.replyTargetId, body: draft.trim(),
+          });
+        }
+      }}>
+        <textarea class="cr-textarea" rows="3" aria-label=${message ? "Edit comment" : "Reply"}
+          placeholder=${message ? "" : "Write a reply"} .value=${live(draft)} ?readonly=${saving}
+          @input=${(event: Event) => {
+            const body = (event.target as HTMLTextAreaElement).value;
+            if (target) this.emit("discussion-edit-draft-change", { ...target, body });
+            else this.emit("reply-draft-change", body);
+          }}
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.isComposing || saving) return;
+            if (event.key === "Escape") this.emit(cancel, target);
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+            }
+          }}></textarea>
+        <div class="cr-thread-actions">
+          <button class="cr-comment-action" type="button" ?disabled=${saving} @click=${() => this.emit(cancel, target)}>Cancel</button>
+          <button class="cr-comment-action cr-comment-action--primary" type="submit" ?disabled=${saving || !draft.trim()}>
+            ${message ? (saving ? "Saving…" : "Save comment") : (saving ? "Posting…" : "Post reply")}
+          </button>
         </div>
-
-        <div class="cr-discussion-thread__messages">
-          ${thread.messages.map((msg, i) =>
-            this.renderMessage(thread, msg, i)
-          )}
-        </div>
-
-        ${replying ? this.renderReplyForm(thread) : nothing}
-      </section>
+      </form>
     `;
   }
 
-  private renderMessage(
-    thread: ReviewDiscussionThread,
-    message: ReviewDiscussionMessage,
-    index: number
-  ) {
-    const isRoot = index === 0;
-    const isEditing = this.editingMessageId === message.id;
-    const author = message.author || "Reviewer";
-    const timestamp = message.updatedAt || message.createdAt || "";
-    const relativeTimestamp = timestamp
-      ? this.formatRelativeTime(timestamp)
-      : "";
-    const showInlineLocation =
-      Boolean(message.inline) && thread.kind !== "inline";
-    const inlineLocation = this.discussionLocationLabel(message.inline);
-    const showMessageMeta = !isRoot || isEditing || showInlineLocation;
-    const showMessageActions =
-      this.allowMessageMutations && !isEditing && !isRoot;
-    const showMetaRow = showMessageMeta || showMessageActions;
-
+  private renderMessage(message: ReviewDiscussionMessage, root = false) {
+    const editing = this.editingMessageId === message.id;
+    const deleting = this.deletingMessageId === message.id;
+    const busy = this.deletingComment || this.savingEdit || this.postingReply;
+    const date = message.updatedAt || message.createdAt;
+    const link = message.url && /^https?:\/\//i.test(message.url) ? message.url : "";
     return html`
-      <article
-        class="cr-discussion-message ${index === 0
-          ? "cr-discussion-message--root"
-          : ""}"
-      >
-        ${showMetaRow
-          ? html`
-              <div class="cr-discussion-message__meta">
-                <div class="cr-discussion-message__author-line">
-                  ${!isRoot
-                    ? html`
-                        <span class="cr-discussion-message__author"
-                          >${author}</span
-                        >
-                        ${relativeTimestamp
-                          ? html`<span>${relativeTimestamp}</span>`
-                          : ""}
-                      `
-                    : nothing}
-                  ${showInlineLocation && inlineLocation
-                    ? html`<span class="cr-discussion-thread__location"
-                        >${inlineLocation}</span
-                      >`
-                    : ""}
-                </div>
-                <div class="flex flex-wrap items-center gap-2">
-                  ${message.url
-                    ? html`
-                        <a
-                          class="cr-discussion-message__link"
-                          href=${message.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          >Open</a
-                        >
-                      `
-                    : ""}
-                  ${showMessageActions
-                    ? this.renderMessageActions(thread, message)
-                    : nothing}
-                </div>
-              </div>
-            `
-          : nothing}
-        ${this.renderMessageBody(thread, message)}
+      <article class="cr-thread-message" data-root=${String(root)} data-search-match=${String(message.id === this.matchId)}>
+        <header class="cr-thread-message__header">
+          <div class="cr-thread-message__identity">
+            <strong>${message.author || "Unknown author"}</strong>
+            ${date ? html`<time datetime=${date}>${dateLabel(date)}</time>` : nothing}
+          </div>
+          <div class="cr-thread-actions">
+            ${link ? html`<a class="cr-comment-icon" href=${link} target="_blank" rel="noreferrer"
+              aria-label="Open comment on provider" title="Open comment on provider"><cr-icon .icon=${ArrowUpRight} .size=${15}></cr-icon></a>` : nothing}
+            ${editing ? nothing : html`
+              ${message.canEdit === false ? nothing : html`
+                <button type="button" class="cr-comment-icon" aria-label="Edit comment" title="Edit comment" ?disabled=${busy}
+                  @click=${() => this.emit("start-edit-discussion-message", { thread: this.thread, message })}><cr-icon .icon=${Pencil} .size=${14}></cr-icon></button>`}
+              ${message.canDelete === false ? nothing : html`
+                <button type="button" class="cr-comment-icon" aria-label=${deleting ? "Deleting comment" : "Delete comment"} title="Delete comment" ?disabled=${busy}
+                  @click=${() => this.emit("delete-discussion-message", { threadId: this.thread.id, messageId: message.id })}><cr-icon .icon=${Trash2} .size=${14}></cr-icon></button>`}
+            `}
+          </div>
+        </header>
+        ${editing ? this.renderEditor(message) : guard([message.body], () => renderMarkdown(message.body, {
+          compact: true, emptyText: "Empty comment.",
+        }))}
       </article>
     `;
   }
 
-  private renderMessageActions(
-    thread: ReviewDiscussionThread,
-    message: ReviewDiscussionMessage
-  ) {
-    const isDeleting = this.deletingMessageId === message.id;
-    const disabled = this.savingEdit || isDeleting || this.postingReply;
-
+  render() {
+    const { messages, replyable } = this.thread;
+    const root = messages[0];
+    const end = Math.max(1, messages.length - this.pageFromEnd * REPLY_PAGE);
+    const start = Math.max(1, end - REPLY_PAGE);
+    const inline = this.inline;
     return html`
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
-        ?disabled=${disabled}
-        @click=${() =>
-          this.emit("start-edit-discussion-message", { thread, message })}
-      >
-        <cr-icon .icon=${Pencil} .size=${12}></cr-icon>
-        Edit
-      </button>
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
-        ?disabled=${disabled}
-        @click=${() =>
-          this.emit("delete-discussion-message", {
-            threadId: thread.id,
-            messageId: message.id,
-          })}
-      >
-        ${isDeleting
-          ? html`<span class="cr-spinner cr-spinner--xs"></span>`
-          : html`<cr-icon .icon=${Trash2} .size=${12}></cr-icon>`}
-        Delete
-      </button>
-    `;
-  }
-
-  private renderMessageBody(
-    thread: ReviewDiscussionThread,
-    message: ReviewDiscussionMessage
-  ) {
-    const isEditing = this.editingMessageId === message.id;
-
-    if (!isEditing) {
-      return html`
-        <div class="cr-discussion-message__bubble">
-          ${renderMarkdown(message.body, {
-            className: "cr-markdown--muted",
-            compact: true,
-            emptyText: "No comment body.",
-          })}
+      <section class="cr-discussion-thread" aria-label="Conversation">
+        ${inline ? html`
+          <button class="cr-thread-location" type="button" title="Open in diff"
+            @click=${() => this.emit("open-comment-location", inline)}>
+            <code>${inline.filePath}${inline.line ? `:${inline.line}` : ""}</code>
+            <span>View in diff</span>
+          </button>` : nothing}
+        <div class="cr-thread-messages" tabindex="-1">
+          ${root ? this.renderMessage(root, true) : nothing}
+          ${start > 1 || this.pageFromEnd ? html`
+            <nav class="cr-thread-page" tabindex="-1" aria-label="Reply pages">
+              <button type="button" class="cr-comment-action" ?disabled=${start === 1 || Boolean(this.editingMessageId)}
+                @click=${() => void this.changePage(this.pageFromEnd + 1)}>Older replies</button>
+              <span role="status">${start}–${end - 1} of ${messages.length - 1}</span>
+              <button type="button" class="cr-comment-action" ?disabled=${this.pageFromEnd === 0 || Boolean(this.editingMessageId)}
+                @click=${() => void this.changePage(this.pageFromEnd - 1)}>Newer replies</button>
+            </nav>` : nothing}
+          ${repeat(messages.slice(start, end), (message) => message.id, (message) => this.renderMessage(message))}
         </div>
-      `;
-    }
-
-    return html`
-      <form
-        class="cr-discussion-edit"
-        @submit=${(event: Event) => {
-          event.preventDefault();
-          this.emit("save-discussion-message-edit", {
-            threadId: thread.id,
-            messageId: message.id,
-            body: this.editingDraft.trim(),
-          });
-        }}
-      >
-        <textarea
-          class="cr-textarea min-h-24 text-sm w-full"
-          rows="4"
-          .value=${this.editingDraft}
-          @input=${(e: Event) =>
-            this.emit(
-              "discussion-edit-draft-change",
-              (e.target as HTMLTextAreaElement).value
-            )}
-        ></textarea>
-        <div class="cr-discussion-edit__footer">
-          ${Button({ variant: "ghost", size: "sm",
-            onClick: () => this.emit("cancel-edit-discussion-message"),
-            children: "Cancel"
-          })}
-          ${Button({ variant: "default", size: "sm", className: "gap-1.5", type: "submit",
-            disabled: this.savingEdit || !this.editingDraft.trim(),
-            loading: this.savingEdit,
-            children: this.savingEdit ? "Saving…" : html`<cr-icon .icon=${Check} .size=${12}></cr-icon> Save`
-          })}
-        </div>
-      </form>
-    `;
-  }
-
-  private renderReplyForm(thread: ReviewDiscussionThread) {
-    return html`
-      <form
-        class="cr-discussion-reply"
-        @submit=${async (event: Event) => {
-          event.preventDefault();
-          this.emit("post-discussion-reply", {
-            threadId: thread.id,
-            replyTargetId: thread.replyTargetId,
-            body: this.discussionReplyDraft.trim(),
-          });
-        }}
-      >
-        <textarea
-          class="cr-textarea min-h-24 text-sm w-full"
-          rows="4"
-          placeholder="Write a reply"
-          .value=${this.discussionReplyDraft}
-          @input=${(e: Event) => {
-            this.emit(
-              "reply-draft-change",
-              (e.target as HTMLTextAreaElement).value
-            );
-          }}
-        ></textarea>
-        <div class="cr-discussion-reply__footer">
-          ${Button({ variant: "ghost", size: "sm",
-            onClick: () => this.emit("cancel-reply"),
-            children: "Cancel"
-          })}
-          ${Button({ variant: "default", size: "sm", className: "gap-1.5", type: "submit",
-            disabled: this.postingReply || !this.discussionReplyDraft.trim(),
-            loading: this.postingReply,
-            children: "Post reply"
-          })}
-        </div>
-      </form>
+        ${this.replying ? this.renderEditor() : replyable ? html`
+          <button type="button" class="cr-comment-action cr-thread-reply-button"
+            ?disabled=${this.postingReply || this.savingEdit || this.deletingComment}
+            @click=${() => this.emit("start-reply", this.thread)}>Reply</button>` : nothing}
+      </section>
     `;
   }
 }

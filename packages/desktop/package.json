@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "electrobun run",
+    "typecheck": "electrobun prepare && tsc --noEmit",
     "icons": "bun ../../scripts/generate-desktop-icons.ts",
     "build:dev": "TAR_OPTIONS=--force-local bun install && TAR_OPTIONS=--force-local bun run icons && TAR_OPTIONS=--force-local electrobun build && bun ../../scripts/stamp-desktop-windows-icons.ts",
     "build:canary": "TAR_OPTIONS=--force-local bun install && TAR_OPTIONS=--force-local bun run icons && TAR_OPTIONS=--force-local electrobun build --env=canary && bun ../../scripts/stamp-desktop-windows-icons.ts",
@@ -17,7 +18,9 @@
   },
   "dependencies": {
     "@pv/core": "workspace:*",
-    "@pv/server": "workspace:*",
-    "electrobun": "^1.18.1"
+    "@pv/server": "workspace:*"
+  },
+  "devDependencies": {
+    "electrobun": "2.0.8"
   }
 }

@@ -63,6 +63,7 @@ dist-ts/
 *.tsbuildinfo
 
 # Desktop app generated icons and builds
+.hutch/
 packages/desktop/icon.icns
 packages/desktop/icon.ico
 packages/desktop/icon.png

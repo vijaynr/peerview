@@ -8,6 +8,7 @@ type GitLabWebhookEvent = {
   object_attributes?: {
     action?: string;
     iid?: number;
+    last_commit?: { id?: string };
   };
   project?: {
     id?: string | number;
@@ -21,6 +22,7 @@ type GitHubWebhookEvent = {
     number?: number;
     state?: string;
     draft?: boolean;
+    head?: { sha?: string };
   };
   repository?: {
     full_name?: string;
@@ -29,6 +31,7 @@ type GitHubWebhookEvent = {
 
 type ReviewBoardWebhookEvent = {
   event?: string;
+  diffset?: { revision?: number | string };
   review_request?: {
     id?: number;
     repository?: {
@@ -39,12 +42,7 @@ type ReviewBoardWebhookEvent = {
 
 const SUPPORTED_REVIEW_BOARD_EVENT = "review_request_published";
 const SUPPORTED_GITHUB_EVENT = "pull_request";
-const SUPPORTED_GITHUB_ACTIONS = new Set([
-  "opened",
-  "reopened",
-  "synchronize",
-  "ready_for_review",
-]);
+const SUPPORTED_GITHUB_ACTIONS = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 const REVIEW_BOARD_SIGNATURE_HEADERS = [
   "x-reviewboard-signature",
   "x-reviewboard-signature-256",
@@ -106,7 +104,9 @@ function parseWebhookEvent(
     return parseFormEncodedEvent(body);
   }
 
-  return (JSON.parse(body) as GitLabWebhookEvent | GitHubWebhookEvent | ReviewBoardWebhookEvent) ?? {};
+  return (
+    (JSON.parse(body) as GitLabWebhookEvent | GitHubWebhookEvent | ReviewBoardWebhookEvent) ?? {}
+  );
 }
 
 function getReviewBoardEventType(
@@ -253,6 +253,8 @@ async function handleWebhookRequest(
 
     let requestId: number | undefined;
     let projectId: string | number | undefined;
+    let deliveryId: string | null;
+    let revision: string | undefined;
 
     if (provider === "gitlab") {
       const gitlabEvent = event as GitLabWebhookEvent;
@@ -267,6 +269,9 @@ async function handleWebhookRequest(
 
       requestId = gitlabEvent.object_attributes?.iid;
       projectId = gitlabEvent.project?.id;
+      revision = gitlabEvent.object_attributes?.last_commit?.id;
+      deliveryId =
+        request.headers.get("idempotency-key") ?? request.headers.get("x-gitlab-event-uuid");
     } else if (provider === "github") {
       const githubEventName = request.headers.get("x-github-event")?.trim();
       if (githubEventName !== SUPPORTED_GITHUB_EVENT) {
@@ -281,7 +286,9 @@ async function handleWebhookRequest(
       const action = githubEvent.action;
       if (!action || !SUPPORTED_GITHUB_ACTIONS.has(action)) {
         return new Response(
-          action ? `Ignored GitHub pull_request action: ${action}` : "Ignored GitHub pull_request action: unknown"
+          action
+            ? `Ignored GitHub pull_request action: ${action}`
+            : "Ignored GitHub pull_request action: unknown"
         );
       }
 
@@ -293,6 +300,8 @@ async function handleWebhookRequest(
 
       requestId = githubEvent.number ?? githubEvent.pull_request?.number;
       projectId = githubEvent.repository?.full_name;
+      revision = githubEvent.pull_request.head?.sha;
+      deliveryId = request.headers.get("x-github-delivery");
     } else {
       const reviewBoardEvent = event as ReviewBoardWebhookEvent;
       const eventType = getReviewBoardEventType(
@@ -315,6 +324,9 @@ async function handleWebhookRequest(
 
       requestId = reviewRequest.id;
       projectId = reviewRequest.repository?.name || "default";
+      const diffRevision = reviewBoardEvent.diffset?.revision;
+      if (diffRevision != null) revision = String(diffRevision);
+      deliveryId = request.headers.get("x-reviewboard-delivery");
     }
 
     if (!requestId) {
@@ -322,7 +334,10 @@ async function handleWebhookRequest(
       return new Response("Missing request ID", { status: 400 });
     }
 
-    const jobId = context.workQueue.enqueue(provider, projectId || "default", requestId);
+    const jobId = context.workQueue.enqueue(provider, projectId || "default", requestId, {
+      deliveryId: deliveryId?.trim() || undefined,
+      revision: typeof revision === "string" ? revision.trim() || undefined : undefined,
+    });
     if (!jobId) {
       console.error("[SERVER] Rejected: Queue is full");
       return Response.json({ status: "error", message: "Queue at capacity" }, { status: 503 });

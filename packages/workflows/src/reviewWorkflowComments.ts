@@ -69,7 +69,8 @@ export async function maybePostReviewComment(
               inline.comment,
               inline.filePath,
               inline.line,
-              inline.positionType
+              inline.positionType,
+              state.result.reviewedRevision
             );
             inlineNoteIds.push(noteId);
           }
@@ -132,11 +133,7 @@ export async function maybePostGitHubReviewComment(
     },
     steps: {
       decidePostReview: async (state) => {
-        if (
-          !state.enabled ||
-          !state.result.repoPath ||
-          !state.result.prNumber
-        ) {
+        if (!state.enabled || !state.result.repoPath || !state.result.prNumber) {
           return { shouldPost: false, posted: null };
         }
         return { shouldPost: state.enabled };
@@ -156,7 +153,8 @@ export async function maybePostGitHubReviewComment(
               inline.comment,
               inline.filePath,
               inline.line,
-              inline.positionType === "old" ? "LEFT" : "RIGHT"
+              inline.positionType === "old" ? "LEFT" : "RIGHT",
+              state.result.reviewedRevision
             );
             inlineNoteIds.push(noteId);
           }

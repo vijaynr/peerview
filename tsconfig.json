@@ -24,5 +24,6 @@
       "@pv/desktop": ["./packages/desktop/src/bun/index.ts"]
     }
   },
-  "include": ["packages/*/src/**/*"]
+  "include": ["packages/*/src/**/*", "scripts/evaluate-review.ts"],
+  "exclude": ["packages/desktop"]
 }

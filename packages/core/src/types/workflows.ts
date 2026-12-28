@@ -57,6 +57,8 @@ export type ReviewWorkflowInput = {
   prNumber?: number; // GitHub PR number
   stdinDiff?: string;
   inlineComments?: boolean;
+  /** Expected source head SHA or Review Board diff revision. */
+  expectedRevision?: string;
   userFeedback?: string;
   status?: StatusReporter;
   events?: WorkflowEventReporter;
@@ -66,6 +68,7 @@ export type ReviewWorkflowResult = {
   output: string;
   contextLabel: string;
   overallSummary?: string;
+  reviewedRevision?: string;
   selectedAgents: string[];
   aggregated: boolean;
   agentResults?: Array<{

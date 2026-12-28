@@ -1,6 +1,5 @@
 import { LitElement, html } from "lit";
 import { customElement, property } from "lit/decorators.js";
-import { Bot, BotMessageSquare } from "lucide";
 import { Alert } from "@mariozechner/mini-lit/dist/Alert.js";
 import { Badge } from "@mariozechner/mini-lit/dist/Badge.js";
 import { Button } from "@mariozechner/mini-lit/dist/Button.js";
@@ -42,11 +41,11 @@ export class CrReviewPanel extends LitElement {
 
           <div class="flex flex-col gap-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold tracking-widest uppercase text-muted-foreground">Agents</span>
+              <span class="text-sm font-semibold">Review agents</span>
               <label class="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
                 ${Checkbox({
                   checked: this.inlineCommentsEnabled,
-                  label: "Inline",
+                  label: "Suggest inline comments",
                   onChange: (checked) => this.emit("inline-toggle", checked)
                 })}
               </label>
@@ -55,14 +54,13 @@ export class CrReviewPanel extends LitElement {
               ${this.agentOptions.map(
                 (option) => html`
                   <label
-                    class="flex items-start gap-2 rounded-md border border-border p-2.5 cursor-pointer transition-colors hover:border-primary/30 ${this.selectedAgents.includes(option.value) ? "bg-primary/5 border-primary/30" : ""}"
+                    class="flex items-start gap-2 py-1 cursor-pointer" title=${option.description ?? ""}
                   >
                     ${Checkbox({
                       checked: this.selectedAgents.includes(option.value),
                       label: html`
                         <div class="flex flex-col gap-0.5">
                           <span class="text-sm font-medium">${option.title}</span>
-                          ${option.description ? html`<span class="text-xs text-muted-foreground">${option.description}</span>` : ""}
                         </div>
                       `,
                       onChange: (checked) => this.emit("agent-toggle", { value: option.value, checked })
@@ -79,9 +77,7 @@ export class CrReviewPanel extends LitElement {
 
           ${hasResult
             ? this.renderResult()
-            : html`<p class="text-xs text-muted-foreground">
-                Run a review to generate aggregated results.
-              </p>`}
+            : ""}
         </div>
 
         <div class="flex gap-2 border-t border-border pt-3 mt-auto">
@@ -89,7 +85,7 @@ export class CrReviewPanel extends LitElement {
             disabled: !this.canRunWorkflows || this.runningReview || this.selectedAgents.length === 0,
             loading: this.runningReview,
             onClick: () => this.emit("run-review"),
-            children: this.runningReview ? "Running…" : html`<cr-icon .icon=${Bot} .size=${14}></cr-icon> Run review`
+             children: this.runningReview ? "Running review…" : "Run review"
           })}
           ${hasResult
             ? Button({ variant: "ghost", size: "sm", className: "flex-1 gap-1.5",
@@ -108,17 +104,8 @@ export class CrReviewPanel extends LitElement {
     if (!this.reviewResult) return html``;
     const result = this.reviewResult;
     return html`
-      <div class="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted rounded-md px-3 py-2">
-        <span class="text-green-600">✓</span>
-        Review generated
-        <span class="text-muted-foreground/40">·</span>
-        ${result.selectedAgents.length} agents
-        <span class="text-muted-foreground/40">·</span>
-        ${result.inlineComments.length} inline
-      </div>
-
       <div class="flex flex-col gap-2">
-        <div class="text-xs font-semibold text-muted-foreground uppercase tracking-widest">Overall Review</div>
+        <h3 class="text-sm font-semibold">Review</h3>
         <div class="">
           ${renderMarkdown(result.overallSummary || result.output, {
             className: "cr-markdown--muted",
@@ -130,16 +117,13 @@ export class CrReviewPanel extends LitElement {
       ${result.inlineComments.length > 0
         ? html`
             <div class="flex flex-col gap-2">
-              <div class="text-xs font-semibold text-muted-foreground uppercase tracking-widest">
-                Inline Comments
-              ${Badge({ variant: "secondary", className: "ml-1.5 text-[0.65rem]", children: String(result.inlineComments.length) })}
-              </div>
+              <h3 class="text-sm font-semibold">Inline comments</h3>
               <div class="">
                 <div class="flex flex-col gap-2">
                   ${result.inlineComments.map(
                     (c) => html`
                       <div
-                        class="rounded-lg border border-foreground/10 bg-background/42 px-3 py-2.5"
+                         class="border-t border-border py-2.5"
                       >
                         <div class="font-mono text-xs text-primary/80">
                           ${c.filePath}:${c.line}
@@ -162,12 +146,8 @@ export class CrReviewPanel extends LitElement {
 
       ${result.agentResults?.map(
         (agent) => html`
-          <div class="rounded-md border border-primary/20 bg-primary/5 p-3 flex flex-col gap-2">
-            <div class="inline-flex items-center gap-1.5 text-xs font-semibold text-primary bg-muted rounded-md px-2 py-1 border border-border font-mono">
-              <span class="text-primary" aria-hidden="true"
-                >//</span
-              >
-              <cr-icon .icon=${BotMessageSquare} .size=${13}></cr-icon>
+           <div class="border-t border-border pt-3 flex flex-col gap-2">
+             <div class="inline-flex items-center gap-1.5 text-sm font-semibold">
               <span class="text-foreground">${agent.name}</span>
               ${agent.failed
                 ? Badge({ variant: "destructive", className: "ml-1.5 text-[0.65rem]", children: "Failed" })

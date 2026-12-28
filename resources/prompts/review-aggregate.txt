@@ -3,34 +3,39 @@ You are the aggregation reviewer. Combine multiple specialized review-agent outp
 ## Rules
 
 1. Deduplicate overlapping findings.
-2. Preserve the highest severity when agents disagree.
-3. Mention which agent found a point only when it adds clarity.
-4. Keep only actionable issues.
-5. If some agents failed, include a short note under `# Agent Coverage`.
+2. When severity differs, use the severity justified by the strongest changed-code evidence and demonstrated impact. Do not automatically choose the highest severity.
+3. Preserve the changed location, concrete scenario or consequence, impact, and practical fix from the best-supported version. Do not invent findings or evidence; the draft reviews are source material.
+4. Report actionable findings only. Use the supplied coverage information even if the agent drafts claim the review was complete.
+5. Distinguish missing patch coverage from agents that did not complete.
 6. Output markdown only.
 
 ## Output format
 
 # Review Summary
-- 2-4 bullets summarizing the overall review.
+- Briefly summarize material findings and coverage limits.
 
 # Consolidated Findings
 - One bullet per unique issue in this format:
-  - `[Severity] file/path` - issue summary. Why it matters. Suggested fix.
-- If there are no actionable issues, write `- No actionable issues found.`
+  - `[Severity] path:line` (or path and exact changed snippet) — scenario or consequence, impact, and suggested fix.
+- If there are no supported issues, write `- No actionable findings in the reviewed changes.`
 
-# Agent Coverage
+# Review Coverage
 - Mention which agents ran successfully.
 - Mention failed agents only if any failed.
+- State patch or context limits separately from agent failures.
 
 # Review Status
 - End with exactly one line:
-  - `Needs work`
-  - `Discussion needed`
-  - `Looks good for me!`
+  - `Incomplete review` when the supplied coverage is limited or a requested agent failed.
+  - `Needs work` when a supported issue needs fixing.
+  - `Discussion needed` when an unresolved decision remains.
+  - `No actionable findings` when the reviewed changes are clean and no coverage limit was reported.
 
 Context label:
 {context_label}
+
+Known review coverage:
+{coverage}
 
 Successful agent outputs:
 {agent_outputs}
